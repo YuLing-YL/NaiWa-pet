@@ -6,6 +6,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  creditEntryToQuotaBucket,
+  extractCreditsFromPageData,
+  resolveCreditProviderUrl,
+} from "../src/credit-providers.mjs";
+import {
   analyzeQuotaHistory,
   createHistoryStore,
   getDemoHistory,
@@ -62,8 +67,31 @@ test("NaiWa Pet Orca plugin manifest, built artifacts, panel, and HUD assets con
   assert.equal(manifest.contributes.statusBarItems[0].command, "toggleHud");
 
   const settingKeys = manifest.contributes.settings.map((s) => s.key);
-  for (const k of ["autoLaunchHud", "ringSlot1", "ringSlot2", "ringSlot3", "ringSlot4"]) {
+  for (const k of [
+    "autoLaunchHud",
+    "ringSlot1",
+    "ringSlot2",
+    "ringSlot3",
+    "ringSlot4",
+    "codebuddyRegion",
+    "codebuddyCustomUrl",
+    "codebuddyMaxBaseline",
+    "codebuddyLowAlert",
+    "doubaoRegion",
+    "doubaoCustomUrl",
+    "doubaoMaxBaseline",
+    "doubaoLowAlert",
+  ]) {
     assert.ok(settingKeys.includes(k), `Missing setting ${k}`);
+  }
+  for (const setting of manifest.contributes.settings) {
+    if (Array.isArray(setting.enum)) {
+      assert.equal(
+        setting.enum.length,
+        setting.enumLabels.length,
+        `enum/enumLabels length mismatch for ${setting.key}`,
+      );
+    }
   }
   assert.ok(fs.existsSync(path.join(rootDir, "SHARED_CHANGELOG.md")), "SHARED_CHANGELOG.md must exist");
 
@@ -578,7 +606,14 @@ test("orca-worker registers commands, syncs agent.status.changed to activity.jso
       },
     });
 
-    assert.deepEqual([...commands.keys()].sort(), ["closeHud", "openHud", "refreshQuota", "toggleHud"]);
+    assert.deepEqual([...commands.keys()].sort(), [
+      "closeHud",
+      "loginCodeBuddy",
+      "loginDoubao",
+      "openHud",
+      "refreshQuota",
+      "toggleHud",
+    ]);
     assert.ok(panelHandlers.has("quota.get"));
     assert.ok(panelHandlers.has("hud.toggle"));
     assert.ok(eventHandlers.has("agent.status.changed"));
@@ -765,6 +800,168 @@ test("orca-worker persists rings.set to ring-config.json and syncs settings", as
     const disk = JSON.parse(fs.readFileSync(ringConfigFile, "utf8"));
     assert.deepEqual(disk.slots, ["codex:session", "antigravity:gemini-5h", "copilot:chat", "none"]);
     assert.ok(postedEvents.some((e) => e.event === "ringConfig.changed"));
+  } finally {
+    await deactivateWorker();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("credit-providers parses CN/EN credits, login walls, baselines, and absolute alert thresholds", () => {
+  const cbUrl = resolveCreditProviderUrl("codebuddy", { region: "global" });
+  assert.equal(cbUrl.url, "https://www.codebuddy.ai/profile/plans-usage");
+  const dbCustom = resolveCreditProviderUrl("doubao", {
+    region: "custom",
+    customUrl: "https://example.com/credits",
+  });
+  assert.equal(dbCustom.url, "https://example.com/credits");
+
+  const cbOk = extractCreditsFromPageData("codebuddy", {
+    url: "https://www.codebuddy.cn/profile/plans-usage",
+    title: "Plans & Usage",
+    bodyText: "当前剩余积分 1,280 / 2,000\n即将过期 300\n其他说明",
+  });
+  assert.equal(cbOk.status, "ok");
+  assert.equal(cbOk.remaining, 1280);
+  assert.equal(cbOk.total, 2000);
+  assert.equal(cbOk.expiringSoon, 300);
+
+  const dbOk = extractCreditsFromPageData("doubao", {
+    url: "https://www.doubao.com/chat/",
+    title: "豆包",
+    bodyText: "个人中心\n我的积分\n850\n每日签到领积分",
+  });
+  assert.equal(dbOk.status, "ok");
+  assert.equal(dbOk.remaining, 850);
+  assert.equal(dbOk.total, null);
+
+  const loginPage = extractCreditsFromPageData("doubao", {
+    url: "https://www.doubao.com/login",
+    title: "登录豆包",
+    bodyText: "请使用手机扫码登录豆包",
+  });
+  assert.equal(loginPage.status, "login_required");
+
+  // Bucket conversion with auto high-water-mark vs manual baseline + absolute alert
+  const cbBucket = creditEntryToQuotaBucket(
+    "codebuddy",
+    { ...cbOk, highWaterMark: 2000 },
+    { region: "cn", maxBaseline: 0, lowAlertThreshold: 1500 },
+  );
+  assert.equal(cbBucket.id, "codebuddy:credits");
+  assert.equal(cbBucket.remainingPercent, 64);
+  assert.equal(cbBucket.status, "critical");
+
+  const dbBucket = creditEntryToQuotaBucket(
+    "doubao",
+    { ...dbOk, highWaterMark: 1000 },
+    { region: "cn", maxBaseline: 2000, lowAlertThreshold: 100 },
+  );
+  assert.equal(dbBucket.id, "doubao:credits");
+  assert.equal(dbBucket.remainingPercent, 42.5);
+  assert.equal(dbBucket.status, "ok");
+
+  // Map into HUD rings & verify tooltip + absolute threshold alert
+  const slots = mapBucketsToFourGauges([cbBucket, dbBucket], SLOT_DEFAULTS, [
+    "codebuddy:credits",
+    "doubao:credits",
+    "none",
+    "none",
+  ]);
+  const evalState = evaluateQuotaVisualState(slots, 15);
+  assert.deepEqual(evalState.alertFlags, [true, false, false, false]);
+  assert.equal(evalState.isQuotaWeak, true);
+  const tip = formatGaugeTooltip(slots[0]);
+  assert.match(tip, /CodeBuddy · 剩余 1,280 \/ 2,000 积分 \(64%\)/);
+  assert.match(tip, /近期到期 300/);
+});
+
+test("orca-worker manages credit config, browser refresh RPC, and merges into quota snapshot", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nw-credit-worker-"));
+  const creditsConfigFile = path.join(tempDir, "credits-config.json");
+  const creditsCacheFile = path.join(tempDir, "credits-cache.json");
+  const panelHandlers = new Map();
+  const savedSettings = new Map();
+
+  const mockOrca = {
+    log: () => {},
+    commands: { register: () => ({ dispose() {} }) },
+    panels: {
+      handle(name, fn) {
+        panelHandlers.set(name, fn);
+        return { dispose() {} };
+      },
+      post() {},
+    },
+    events: { on: () => ({ dispose() {} }) },
+    settings: {
+      async get(key) {
+        return savedSettings.get(key);
+      },
+      async set(key, value) {
+        savedSettings.set(key, value);
+      },
+    },
+    host: {
+      has: () => false,
+      call: async () => ({}),
+    },
+  };
+
+  try {
+    activateWorker(mockOrca, {
+      env: {
+        PLUGIN_DATA: tempDir,
+        QUOTA_CREDITS_CONFIG_FILE: creditsConfigFile,
+        QUOTA_CREDITS_CACHE_FILE: creditsCacheFile,
+        NAIWA_NO_AUTO_START: "1",
+      },
+      providerOptions: {
+        findOrcaBinaryFn: () => null,
+        findBinaryFn: () => null,
+        includeCachedCredits: true,
+        creditsConfigFile,
+        creditsCacheFile,
+      },
+      isHudRunning: async () => ({ running: false, pid: null }),
+      openCreditLoginPage: async (pid) => ({
+        ok: true,
+        url: `https://example.com/${pid}`,
+        pageId: "page-1",
+      }),
+      fetchCreditProviderViaOrcaBrowser: async (pid) => ({
+        status: "ok",
+        provider: pid,
+        remaining: pid === "codebuddy" ? 960 : 420,
+        total: pid === "codebuddy" ? 2000 : null,
+        expiringSoon: null,
+        highWaterMark: pid === "codebuddy" ? 2000 : 500,
+        checkedAt: "2026-12-17T14:30:00.000Z",
+        url: `https://example.com/${pid}`,
+      }),
+    });
+
+    const saveRes = await panelHandlers.get("credits.saveConfig")({
+      providerId: "codebuddy",
+      patch: { region: "global", maxBaseline: 2000, lowAlertThreshold: 200 },
+    });
+    assert.equal(saveRes.config.codebuddy.region, "global");
+    assert.equal(savedSettings.get("codebuddyRegion"), "global");
+    assert.equal(savedSettings.get("codebuddyMaxBaseline"), 2000);
+
+    const loginRes = await panelHandlers.get("credits.login")({ providerId: "doubao" });
+    assert.equal(loginRes.ok, true);
+    assert.equal(loginRes.pageId, "page-1");
+
+    const refRes = await panelHandlers.get("credits.refresh")({ providerId: "all" });
+    assert.equal(refRes.cache.codebuddy.remaining, 960);
+    assert.equal(refRes.cache.doubao.remaining, 420);
+    assert.equal(refRes.snapshot.status, "ok");
+    const cbBucket = refRes.snapshot.quotas.find((q) => q.id === "codebuddy:credits");
+    assert.equal(cbBucket.remainingPercent, 48);
+    assert.equal(cbBucket.creditsRemaining, 960);
+
+    const getCredits = await panelHandlers.get("credits.get")({});
+    assert.equal(getCredits.cache.doubao.remaining, 420);
   } finally {
     await deactivateWorker();
     fs.rmSync(tempDir, { recursive: true, force: true });

@@ -50,6 +50,14 @@
       {
         "id": "refreshQuota",
         "title": "NaiWa Pet: Refresh Quota"
+      },
+      {
+        "id": "loginCodeBuddy",
+        "title": "NaiWa Pet: Login CodeBuddy (Browser)"
+      },
+      {
+        "id": "loginDoubao",
+        "title": "NaiWa Pet: Login Doubao (Browser)"
       }
     ],
     "statusBarItems": [
@@ -116,7 +124,9 @@
           "zcode:session",
           "zcode:weekly",
           "muse:session",
-          "muse:weekly"
+          "muse:weekly",
+          "codebuddy:credits",
+          "doubao:credits"
         ],
         "enumLabels": [
           "自动分配 (Auto)",
@@ -149,7 +159,9 @@
           "ZCode · 5h",
           "ZCode · 周",
           "Muse · 5h",
-          "Muse · 周"
+          "Muse · 周",
+          "CodeBuddy · 剩余积分",
+          "豆包 · 剩余积分"
         ]
       },
       {
@@ -189,7 +201,9 @@
           "zcode:session",
           "zcode:weekly",
           "muse:session",
-          "muse:weekly"
+          "muse:weekly",
+          "codebuddy:credits",
+          "doubao:credits"
         ],
         "enumLabels": [
           "自动分配 (Auto)",
@@ -222,7 +236,9 @@
           "ZCode · 5h",
           "ZCode · 周",
           "Muse · 5h",
-          "Muse · 周"
+          "Muse · 周",
+          "CodeBuddy · 剩余积分",
+          "豆包 · 剩余积分"
         ]
       },
       {
@@ -262,7 +278,9 @@
           "zcode:session",
           "zcode:weekly",
           "muse:session",
-          "muse:weekly"
+          "muse:weekly",
+          "codebuddy:credits",
+          "doubao:credits"
         ],
         "enumLabels": [
           "自动分配 (Auto)",
@@ -295,7 +313,9 @@
           "ZCode · 5h",
           "ZCode · 周",
           "Muse · 5h",
-          "Muse · 周"
+          "Muse · 周",
+          "CodeBuddy · 剩余积分",
+          "豆包 · 剩余积分"
         ]
       },
       {
@@ -335,7 +355,9 @@
           "zcode:session",
           "zcode:weekly",
           "muse:session",
-          "muse:weekly"
+          "muse:weekly",
+          "codebuddy:credits",
+          "doubao:credits"
         ],
         "enumLabels": [
           "自动分配 (Auto)",
@@ -368,8 +390,85 @@
           "ZCode · 5h",
           "ZCode · 周",
           "Muse · 5h",
-          "Muse · 周"
+          "Muse · 周",
+          "CodeBuddy · 剩余积分",
+          "豆包 · 剩余积分"
         ]
+      },
+      {
+        "key": "codebuddyRegion",
+        "title": "CodeBuddy 平台版本",
+        "description": "选择 CodeBuddy 网页端版本（国内版、WorkBuddy、国际版或自定义网址）。",
+        "type": "string",
+        "default": "cn",
+        "enum": ["cn", "workbuddy", "global", "custom"],
+        "enumLabels": [
+          "国内版 (codebuddy.cn)",
+          "WorkBuddy (workbuddy.cn)",
+          "国际版 (codebuddy.ai)",
+          "自定义网址"
+        ]
+      },
+      {
+        "key": "codebuddyCustomUrl",
+        "title": "CodeBuddy 自定义网址",
+        "description": "当平台版本选择「自定义网址」或需覆盖默认页面地址时填写。",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://www.codebuddy.cn/profile/plans-usage"
+      },
+      {
+        "key": "codebuddyMaxBaseline",
+        "title": "CodeBuddy 满环基准积分",
+        "description": "0 表示自动（优先用页面总积分或历史最高积分作为 100%）。",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
+      },
+      {
+        "key": "codebuddyLowAlert",
+        "title": "CodeBuddy 低积分预警阈值",
+        "description": "0 表示按全局百分比预警；大于 0 时低于该积分触发泛红预警与虚弱状态。",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
+      },
+      {
+        "key": "doubaoRegion",
+        "title": "豆包平台版本",
+        "description": "选择豆包网页端版本（国内版、国际版 Cici 或自定义网址）。",
+        "type": "string",
+        "default": "cn",
+        "enum": ["cn", "global", "custom"],
+        "enumLabels": [
+          "国内版 (doubao.com)",
+          "国际版 (cici.com)",
+          "自定义网址"
+        ]
+      },
+      {
+        "key": "doubaoCustomUrl",
+        "title": "豆包自定义网址",
+        "description": "当平台版本选择「自定义网址」或需覆盖默认页面地址时填写。",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://www.doubao.com/chat/"
+      },
+      {
+        "key": "doubaoMaxBaseline",
+        "title": "豆包满环基准积分",
+        "description": "0 表示自动（优先用页面总积分或历史最高积分作为 100%）。",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
+      },
+      {
+        "key": "doubaoLowAlert",
+        "title": "豆包低积分预警阈值",
+        "description": "0 表示按全局百分比预警；大于 0 时低于该积分触发泛红预警与虚弱状态。",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
       }
     ]
   }

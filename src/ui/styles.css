@@ -347,6 +347,124 @@ body {
   color: var(--qm-text-subtle);
 }
 
+.qm-credits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.qm-credit-item {
+  background: var(--qm-bg);
+  border: 1px solid var(--qm-border-soft);
+  border-radius: var(--qm-radius-md);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.qm-credit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qm-credit-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--qm-text);
+}
+
+.qm-credit-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.qm-credit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--qm-text-muted);
+}
+
+.qm-credit-input {
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: var(--qm-radius-md);
+  border: 1px solid var(--qm-border);
+  background: var(--qm-surface);
+  color: var(--qm-text);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.qm-credit-url-row {
+  display: flex;
+  gap: 6px;
+}
+
+.qm-credit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.qm-credit-btns {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.qm-credit-msg {
+  font-size: 11px;
+  color: var(--qm-text-muted);
+  margin: 0;
+}
+
+.qm-credit-excerpt {
+  font-size: 10.5px;
+  color: var(--qm-text-subtle);
+}
+
+.qm-credit-excerpt pre {
+  margin: 4px 0 0;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--qm-surface);
+  border: 1px solid var(--qm-border-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 110px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.qm-section-label {
+  margin: 4px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--qm-text-muted);
+  letter-spacing: 0.02em;
+}
+
+.qm-expiry-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--qm-radius-pill);
+  background: var(--qm-warn-bg);
+  color: var(--qm-warn);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
 .qm-stat-card {
   background: var(--qm-surface);
   border: 1px solid var(--qm-border-soft);

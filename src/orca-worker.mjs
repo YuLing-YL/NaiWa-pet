@@ -1,5 +1,15 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  CREDIT_PROVIDER_PRESETS,
+  fetchCreditProviderViaOrcaBrowser,
+  normalizeCreditConfig,
+  openCreditLoginPage,
+  readCreditCache,
+  readCreditConfig,
+  writeCreditCache,
+  writeCreditConfig,
+} from "./credit-providers.mjs";
 import { createHistoryStore, getDemoHistory } from "./history-store.mjs";
 import {
   isHudRunning,
@@ -42,12 +52,20 @@ export default function activate(orca, testOverrides = {}) {
   const paths = resolveHudPaths(env, platform, baseDir);
 
   const provider =
-    testOverrides.provider || createQuotaProvider(testOverrides.providerOptions);
+    testOverrides.provider ||
+    createQuotaProvider({
+      creditsConfigFile: paths.creditsConfigFile,
+      creditsCacheFile: paths.creditsCacheFile,
+      ...(testOverrides.providerOptions || {}),
+    });
   const historyStore =
     testOverrides.historyStore || createHistoryStore({ filePath: paths.historyFile });
   const startHudFn = testOverrides.startFloatingHud || startFloatingHud;
   const stopHudFn = testOverrides.stopFloatingHud || stopFloatingHud;
   const isHudRunningFn = testOverrides.isHudRunning || isHudRunning;
+  const openCreditLoginFn = testOverrides.openCreditLoginPage || openCreditLoginPage;
+  const fetchCreditViaBrowserFn =
+    testOverrides.fetchCreditProviderViaOrcaBrowser || fetchCreditProviderViaOrcaBrowser;
 
   // Map<key, { ts: number, workspaceId: string | null }>
   const workingEntries = new Map();
@@ -55,7 +73,11 @@ export default function activate(orca, testOverrides = {}) {
   let heartbeatTimer = null;
   let lastSnapshot = null;
   let currentRingSlots = readRingConfig(paths.ringConfigFile);
+  let currentCreditConfig = readCreditConfig(paths.creditsConfigFile);
+  let currentCreditCache = readCreditCache(paths.creditsCacheFile);
   let ringInitPromise = null;
+  let creditInitPromise = null;
+  let creditRefreshInFlight = false;
   let lastHudStatus = {
     running: false,
     pid: null,
@@ -194,6 +216,130 @@ export default function activate(orca, testOverrides = {}) {
     return currentRingSlots;
   }
 
+  const CREDIT_SETTING_KEYS = {
+    codebuddy: {
+      region: "codebuddyRegion",
+      customUrl: "codebuddyCustomUrl",
+      maxBaseline: "codebuddyMaxBaseline",
+      lowAlertThreshold: "codebuddyLowAlert",
+    },
+    doubao: {
+      region: "doubaoRegion",
+      customUrl: "doubaoCustomUrl",
+      maxBaseline: "doubaoMaxBaseline",
+      lowAlertThreshold: "doubaoLowAlert",
+    },
+  };
+
+  async function loadCreditConfigFromSettings() {
+    const fileCfg = readCreditConfig(paths.creditsConfigFile);
+    const merged = normalizeCreditConfig(fileCfg);
+    for (const [providerId, keys] of Object.entries(CREDIT_SETTING_KEYS)) {
+      for (const [field, settingKey] of Object.entries(keys)) {
+        try {
+          const val = await orca?.settings?.get?.(settingKey);
+          if (field === "region" && typeof val === "string" && val.trim()) {
+            if (val.trim() !== "cn" || !merged[providerId].region) {
+              merged[providerId].region = val.trim();
+            }
+          } else if (field === "customUrl" && typeof val === "string" && val.trim()) {
+            merged[providerId].customUrl = val.trim();
+          } else if (
+            (field === "maxBaseline" || field === "lowAlertThreshold") &&
+            typeof val === "number" &&
+            Number.isFinite(val) &&
+            val > 0
+          ) {
+            merged[providerId][field] = Math.floor(val);
+          }
+        } catch {
+          // Ignore missing setting
+        }
+      }
+    }
+    currentCreditConfig = writeCreditConfig(paths.creditsConfigFile, merged);
+    return currentCreditConfig;
+  }
+
+  async function updateCreditConfig(providerId, patch, { syncToSettings = true } = {}) {
+    if (creditInitPromise) {
+      await creditInitPromise.catch(() => {});
+    }
+    if (!CREDIT_PROVIDER_PRESETS[providerId]) {
+      return currentCreditConfig;
+    }
+    const next = normalizeCreditConfig({
+      ...currentCreditConfig,
+      [providerId]: {
+        ...currentCreditConfig[providerId],
+        ...(patch && typeof patch === "object" ? patch : {}),
+      },
+    });
+    currentCreditConfig = writeCreditConfig(paths.creditsConfigFile, next);
+
+    if (syncToSettings && orca?.settings?.set) {
+      const keys = CREDIT_SETTING_KEYS[providerId];
+      const provCfg = currentCreditConfig[providerId];
+      for (const [field, settingKey] of Object.entries(keys)) {
+        try {
+          await orca.settings.set(settingKey, provCfg[field]);
+        } catch {
+          // Ignore settings write failure
+        }
+      }
+    }
+
+    provider.invalidateCache?.();
+    const snapshot = await fetchQuotaPayload({ forceRefresh: false, preview: false });
+    postPanelEvent("credits.updated", {
+      config: currentCreditConfig,
+      cache: currentCreditCache,
+    });
+    return { config: currentCreditConfig, cache: currentCreditCache, snapshot };
+  }
+
+  async function refreshCredits(targetProvider = "all") {
+    if (creditInitPromise) {
+      await creditInitPromise.catch(() => {});
+    }
+    if (creditRefreshInFlight) {
+      return {
+        config: currentCreditConfig,
+        cache: currentCreditCache,
+        snapshot: lastSnapshot,
+      };
+    }
+    creditRefreshInFlight = true;
+    try {
+      const targets =
+        targetProvider && targetProvider !== "all" && CREDIT_PROVIDER_PRESETS[targetProvider]
+          ? [targetProvider]
+          : Object.keys(CREDIT_PROVIDER_PRESETS);
+
+      const nextCache = { ...currentCreditCache };
+      for (const pid of targets) {
+        const cfg = currentCreditConfig[pid] || {};
+        if (cfg.enabled === false) continue;
+        const result = await fetchCreditViaBrowserFn(pid, cfg, {
+          env,
+          prevEntry: currentCreditCache[pid] || null,
+        });
+        nextCache[pid] = result;
+      }
+
+      currentCreditCache = writeCreditCache(paths.creditsCacheFile, nextCache);
+      provider.invalidateCache?.();
+      const snapshot = await fetchQuotaPayload({ forceRefresh: false, preview: false });
+      postPanelEvent("credits.updated", {
+        config: currentCreditConfig,
+        cache: currentCreditCache,
+      });
+      return { config: currentCreditConfig, cache: currentCreditCache, snapshot };
+    } finally {
+      creditRefreshInFlight = false;
+    }
+  }
+
   async function fetchQuotaPayload({ forceRefresh = false, preview = false } = {}) {
     const snapshot = await provider.getQuota({ forceRefresh, preview });
     if (!preview && snapshot.status === "ok" && !snapshot.cached) {
@@ -326,6 +472,24 @@ export default function activate(orca, testOverrides = {}) {
         return formatQuotaSummaryText(snap);
       }),
     );
+    disposables.push(
+      orca.commands.register("loginCodeBuddy", async () => {
+        if (creditInitPromise) await creditInitPromise.catch(() => {});
+        const res = await openCreditLoginFn("codebuddy", currentCreditConfig.codebuddy, { env });
+        return res.ok
+          ? `已在 Orca 浏览器中打开 CodeBuddy 登录页: ${res.url}`
+          : `打开登录页失败: ${res.error}`;
+      }),
+    );
+    disposables.push(
+      orca.commands.register("loginDoubao", async () => {
+        if (creditInitPromise) await creditInitPromise.catch(() => {});
+        const res = await openCreditLoginFn("doubao", currentCreditConfig.doubao, { env });
+        return res.ok
+          ? `已在 Orca 浏览器中打开豆包登录页: ${res.url}`
+          : `打开登录页失败: ${res.error}`;
+      }),
+    );
   }
 
   // Register panel RPC handlers synchronously
@@ -351,6 +515,36 @@ export default function activate(orca, testOverrides = {}) {
       orca.panels.handle("rings.set", async (input) => {
         const slots = await updateRingConfig(input?.slots, { syncToSettings: true });
         return { slots };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("credits.get", async () => {
+        if (creditInitPromise) await creditInitPromise.catch(() => {});
+        return {
+          config: currentCreditConfig,
+          cache: currentCreditCache,
+          presets: CREDIT_PROVIDER_PRESETS,
+        };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("credits.saveConfig", async (input) => {
+        return updateCreditConfig(input?.providerId, input?.patch, { syncToSettings: true });
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("credits.login", async (input) => {
+        if (creditInitPromise) await creditInitPromise.catch(() => {});
+        const providerId = input?.providerId;
+        if (!CREDIT_PROVIDER_PRESETS[providerId]) {
+          return { ok: false, error: "未知积分平台" };
+        }
+        return openCreditLoginFn(providerId, currentCreditConfig[providerId], { env });
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("credits.refresh", async (input) => {
+        return refreshCredits(input?.providerId || "all");
       }),
     );
     disposables.push(
@@ -399,7 +593,22 @@ export default function activate(orca, testOverrides = {}) {
         if (ev.state === "working") {
           workingEntries.set(key, { ts: Date.now(), workspaceId });
         } else {
+          const hadKey = workingEntries.has(key);
           workingEntries.delete(key);
+          if (hadKey && workingEntries.size === 0) {
+            const nowMs = Date.now();
+            const dueProviders = Object.keys(CREDIT_PROVIDER_PRESETS).filter((pid) => {
+              const entry = currentCreditCache[pid];
+              if (!entry || entry.status !== "ok") return false;
+              const lastMs = Date.parse(entry.checkedAt || "");
+              return !Number.isFinite(lastMs) || nowMs - lastMs >= 120_000;
+            });
+            if (dueProviders.length > 0 && !creditRefreshInFlight) {
+              for (const pid of dueProviders) {
+                void refreshCredits(pid);
+              }
+            }
+          }
         }
 
         syncActivityFile();
@@ -418,20 +627,33 @@ export default function activate(orca, testOverrides = {}) {
   if (orca?.settings?.onDidChange) {
     disposables.push(
       orca.settings.onDidChange(({ key }) => {
-        if (disposed || !key || !key.startsWith("ringSlot")) return;
-        const idx = Number(key.replace("ringSlot", "")) - 1;
-        if (!Number.isInteger(idx) || idx < 0 || idx > 3) return;
-        void Promise.resolve(orca.settings.get(key)).then((val) => {
-          if (disposed || typeof val !== "string" || !val.trim()) return;
-          const next = [...currentRingSlots];
-          next[idx] = val.trim();
-          void updateRingConfig(next, { syncToSettings: false });
-        });
+        if (disposed || !key) return;
+        if (key.startsWith("ringSlot")) {
+          const idx = Number(key.replace("ringSlot", "")) - 1;
+          if (!Number.isInteger(idx) || idx < 0 || idx > 3) return;
+          void Promise.resolve(orca.settings.get(key)).then((val) => {
+            if (disposed || typeof val !== "string" || !val.trim()) return;
+            const next = [...currentRingSlots];
+            next[idx] = val.trim();
+            void updateRingConfig(next, { syncToSettings: false });
+          });
+          return;
+        }
+        for (const [providerId, keys] of Object.entries(CREDIT_SETTING_KEYS)) {
+          const entry = Object.entries(keys).find(([, sKey]) => sKey === key);
+          if (!entry) continue;
+          const [field] = entry;
+          void Promise.resolve(orca.settings.get(key)).then((val) => {
+            if (disposed || val === undefined || val === null) return;
+            void updateCreditConfig(providerId, { [field]: val }, { syncToSettings: false });
+          });
+          return;
+        }
       }),
     );
   }
 
-  // Keep long-running task timestamps fresh & sync status bar if HUD exited externally
+  // Keep long-running task timestamps fresh, sync status bar, and softly refresh logged-in credit providers
   heartbeatTimer = setInterval(() => {
     if (disposed) return;
     if (workingEntries.size > 0) {
@@ -444,6 +666,21 @@ export default function activate(orca, testOverrides = {}) {
     void refreshHudStatusState().then((hud) => {
       void refreshStatusBar(hud.running);
     });
+    if (!creditRefreshInFlight) {
+      const nowMs = Date.now();
+      for (const pid of Object.keys(CREDIT_PROVIDER_PRESETS)) {
+        const cfg = currentCreditConfig[pid];
+        const entry = currentCreditCache[pid];
+        if (!cfg || cfg.enabled === false) continue;
+        if (!entry || entry.status !== "ok") continue;
+        const intervalMs = Math.max(1, cfg.refreshIntervalMin || 10) * 60_000;
+        const lastMs = Date.parse(entry.checkedAt || "");
+        if (Number.isFinite(lastMs) && nowMs - lastMs >= intervalMs) {
+          void refreshCredits(pid);
+          break;
+        }
+      }
+    }
   }, 30_000);
   heartbeatTimer.unref?.();
 
@@ -477,6 +714,7 @@ export default function activate(orca, testOverrides = {}) {
   }
 
   ringInitPromise = loadRingConfigFromSettings();
+  creditInitPromise = loadCreditConfigFromSettings();
   void initAsync();
 
   const runtime = {

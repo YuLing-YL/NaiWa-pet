@@ -3,6 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  CREDIT_PROVIDER_PRESETS,
+  creditEntryToQuotaBucket,
+  findOrcaBinary,
+  readCreditCache,
+  readCreditConfig,
+} from "./credit-providers.mjs";
+
+export { findOrcaBinary };
 
 const execFileAsync = promisify(execFile);
 
@@ -166,55 +175,17 @@ export const ORCA_PROVIDER_META = {
     defaultColor: "#8b5cf6",
     colors: { session: "#8b5cf6", weekly: "#7c3aed" },
   },
+  codebuddy: {
+    name: "CodeBuddy",
+    defaultColor: "#06b6d4",
+    colors: { credits: "#06b6d4" },
+  },
+  doubao: {
+    name: "豆包",
+    defaultColor: "#ec4899",
+    colors: { credits: "#ec4899" },
+  },
 };
-
-/**
- * Locate the `orca` CLI executable from ORCA_CLI_COMMAND, ORCA_BIN, PATH, or standard app install paths.
- */
-export function findOrcaBinary(env = process.env, platform = process.platform) {
-  for (const key of ["ORCA_CLI_COMMAND", "ORCA_BIN"]) {
-    if (env[key] && isExecutableFile(env[key], platform)) {
-      return env[key];
-    }
-  }
-
-  const isWin = platform === "win32";
-  const pathApi = isWin ? path.win32 : path.posix;
-  const rawPath = env.PATH || env.Path || "";
-  const pathDirs = rawPath.split(isWin ? ";" : path.delimiter).filter(Boolean);
-  const homeDir = env.USERPROFILE || env.HOME || os.homedir();
-
-  const searchDirs = isWin
-    ? [
-        ...pathDirs,
-        env.LOCALAPPDATA ? pathApi.join(env.LOCALAPPDATA, "Programs", "Orca", "resources", "bin") : null,
-        env.LOCALAPPDATA ? pathApi.join(env.LOCALAPPDATA, "Orca", "bin") : null,
-        pathApi.join(homeDir, ".local", "bin"),
-      ].filter(Boolean)
-    : [
-        ...pathDirs,
-        "/Applications/Orca.app/Contents/Resources/bin",
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        pathApi.join(homeDir, ".local", "bin"),
-      ];
-
-  const fileNames = isWin ? ["orca.exe", "orca.cmd", "orca"] : ["orca"];
-  const seen = new Set();
-
-  for (const dir of searchDirs) {
-    for (const name of fileNames) {
-      const candidate = pathApi.join(dir, name);
-      const normKey = isWin ? candidate.toLowerCase() : candidate;
-      if (seen.has(normKey)) continue;
-      seen.add(normKey);
-      if (isExecutableFile(candidate, platform)) {
-        return candidate;
-      }
-    }
-  }
-  return null;
-}
 
 function slugifyBucketPart(value) {
   return String(value || "")
@@ -966,6 +937,8 @@ export function getDemoSnapshot(nowMs = Date.now()) {
       { id: "antigravity", name: "Antigravity", status: "ok", planType: null, account: null, error: null, bucketCount: 4 },
       { id: "codex", name: "Codex", status: "ok", planType: "free", account: null, error: null, bucketCount: 1 },
       { id: "copilot", name: "Copilot", status: "ok", planType: "Free", account: null, error: null, bucketCount: 2 },
+      { id: "codebuddy", name: "CodeBuddy", status: "ok", planType: "积分余额", account: null, error: null, bucketCount: 1 },
+      { id: "doubao", name: "豆包", status: "ok", planType: "积分余额", account: null, error: null, bucketCount: 1 },
     ],
     quotas: [
       {
@@ -1058,6 +1031,52 @@ export function getDemoSnapshot(nowMs = Date.now()) {
         color: "#a855f7",
         status: "ok",
       },
+      {
+        id: "codebuddy:credits",
+        legacyId: null,
+        kind: "credits",
+        provider: "codebuddy",
+        providerName: "CodeBuddy",
+        group: "CodeBuddy · 国内版",
+        bucketName: "剩余积分",
+        window: "积分余额",
+        shortLabel: "CodeBuddy",
+        remainingPercent: 64,
+        remainingText: "1,280 / 2,000 积分",
+        creditsRemaining: 1280,
+        creditsTotal: 2000,
+        creditsExpiringSoon: 300,
+        creditsBaseline: 2000,
+        creditsLowThreshold: null,
+        creditsUnit: "积分",
+        resetAt: null,
+        windowMinutes: null,
+        color: "#06b6d4",
+        status: "ok",
+      },
+      {
+        id: "doubao:credits",
+        legacyId: null,
+        kind: "credits",
+        provider: "doubao",
+        providerName: "豆包",
+        group: "豆包 · 国内版",
+        bucketName: "剩余积分",
+        window: "积分余额",
+        shortLabel: "豆包",
+        remainingPercent: 85,
+        remainingText: "850 积分",
+        creditsRemaining: 850,
+        creditsTotal: null,
+        creditsExpiringSoon: null,
+        creditsBaseline: 1000,
+        creditsLowThreshold: null,
+        creditsUnit: "积分",
+        resetAt: null,
+        windowMinutes: null,
+        color: "#ec4899",
+        status: "ok",
+      },
     ],
     message:
       "当前为多 AI 示例预览数据（Demo Preview），可在下方自定义 4 个桌面圆环要展示的额度来源；点击「刷新」将读取 Orca 已绑定账号实时额度。",
@@ -1116,6 +1135,23 @@ export function createQuotaProvider(options = {}) {
     options.sourceMode || (hasCustomAgyFinder && !hasCustomOrcaFinder ? "agy" : "auto");
   const nowFn = options.nowFn || (() => Date.now());
   const env = options.env || process.env;
+  const includeCachedCredits =
+    options.includeCachedCredits !== undefined
+      ? Boolean(options.includeCachedCredits)
+      : !(hasCustomAgyFinder && !hasCustomOrcaFinder);
+  const homeDir = env.USERPROFILE || env.HOME || os.homedir();
+  const defaultDataDir =
+    env.NAIWA_DATA_DIR || env.PLUGIN_DATA
+      ? path.resolve(env.NAIWA_DATA_DIR || env.PLUGIN_DATA)
+      : path.resolve(homeDir, ".orca", "plugin-data", "naiwa-pet");
+  const creditsConfigFile =
+    options.creditsConfigFile ||
+    env.QUOTA_CREDITS_CONFIG_FILE ||
+    path.resolve(defaultDataDir, "credits-config.json");
+  const creditsCacheFile =
+    options.creditsCacheFile ||
+    env.QUOTA_CREDITS_CACHE_FILE ||
+    path.resolve(defaultDataDir, "credits-cache.json");
 
   const envTtl = Number(env.QUOTA_CACHE_TTL_SEC);
   const envCooldown = Number(env.QUOTA_MIN_COOLDOWN_SEC);
@@ -1213,7 +1249,75 @@ export function createQuotaProvider(options = {}) {
     }
   }
 
+  function mergeCachedCreditsIntoSnapshot(snap) {
+    if (!includeCachedCredits || !snap) return snap;
+    const creditCfg = readCreditConfig(creditsConfigFile);
+    const creditCache = readCreditCache(creditsCacheFile);
+    const creditBuckets = [];
+    const creditProviders = [];
+
+    for (const [providerId, preset] of Object.entries(CREDIT_PROVIDER_PRESETS)) {
+      const cfg = creditCfg[providerId] || {};
+      const entry = creditCache[providerId] || null;
+      const bucket = cfg.enabled !== false ? creditEntryToQuotaBucket(providerId, entry, cfg) : null;
+      if (bucket) {
+        creditBuckets.push(bucket);
+      }
+      creditProviders.push({
+        id: providerId,
+        name: preset.name,
+        status: entry?.status || "unconfigured",
+        remaining: entry?.remaining ?? null,
+        total: entry?.total ?? null,
+        checkedAt: entry?.checkedAt ?? null,
+        bucketCount: bucket ? 1 : 0,
+      });
+    }
+
+    if (creditBuckets.length === 0) {
+      return { ...snap, creditProviders };
+    }
+
+    const baseQuotas = Array.isArray(snap.quotas) ? snap.quotas : [];
+    const mergedQuotas = [...baseQuotas, ...creditBuckets];
+    const baseProviders = Array.isArray(snap.providers) ? [...snap.providers] : [];
+    for (const cp of creditProviders) {
+      if (cp.bucketCount > 0 && !baseProviders.some((p) => p.id === cp.id)) {
+        baseProviders.push({
+          id: cp.id,
+          name: cp.name,
+          status: "ok",
+          planType: "积分余额",
+          account: null,
+          error: null,
+          bucketCount: cp.bucketCount,
+        });
+      }
+    }
+
+    const creditPlanTags = creditBuckets.map((b) => b.providerName);
+    const mergedPlan = snap.plan
+      ? `${snap.plan} · ${creditPlanTags.join(" · ")}`
+      : creditPlanTags.join(" · ");
+
+    return {
+      ...snap,
+      status: mergedQuotas.length > 0 ? "ok" : snap.status,
+      plan: mergedPlan,
+      quotas: mergedQuotas,
+      providers: baseProviders,
+      creditProviders,
+      message: snap.status === "ok" ? snap.message : null,
+      hints: snap.status === "ok" ? snap.hints : [],
+    };
+  }
+
   async function fetchFreshSnapshot() {
+    const rawSnap = await fetchFreshBaseSnapshot();
+    return mergeCachedCreditsIntoSnapshot(rawSnap);
+  }
+
+  async function fetchFreshBaseSnapshot() {
     let orcaFallbackSnapshot = null;
     if (sourceMode === "auto" || sourceMode === "orca") {
       const orcaPath = findOrcaBinaryFn(env);
@@ -1335,6 +1439,10 @@ export function createQuotaProvider(options = {}) {
   }
 
   return {
+    invalidateCache() {
+      cachedSnapshot = null;
+      cachedAtMs = 0;
+    },
     async getQuota({ forceRefresh = false, preview = false } = {}) {
       if (preview) {
         return getDemoSnapshot(nowFn());
@@ -1409,11 +1517,16 @@ export function formatQuotaSummaryText(snapshot) {
   if (Array.isArray(snapshot.quotas) && snapshot.quotas.length > 0) {
     lines.push("- 模型额度:");
     for (const item of snapshot.quotas) {
-      const pct = item.remainingPercent !== null ? `${item.remainingPercent}%` : item.remainingText || "未知";
+      const pct =
+        item.kind === "credits" && item.remainingText
+          ? `${item.remainingText} (${item.remainingPercent}%)`
+          : item.remainingPercent !== null
+            ? `${item.remainingPercent}%`
+            : item.remainingText || "未知";
       const win = item.window ? ` (${item.window})` : "";
       const reset = item.resetAt
         ? ` · 重置: ${item.resetAt}`
-        : item.remainingPercent === 100
+        : item.kind !== "credits" && item.remainingPercent === 100
           ? " · 满额未消耗"
           : "";
       lines.push(`  - ${item.group}${win}: 剩余 ${pct}${reset}`);

@@ -73,3 +73,28 @@
 - **对其他 Agent 的注意事项**：
   - 修改 `src/hud/`、`src/ui/`、`src/orca-worker.mjs` 或 `naiwa-pet/orca-plugin.json` 后，请运行 `npm run build && npm test && orca plugin validate ./naiwa-pet --json` 确保产物与清单校验通过。
   - 若新增权限或更改 `contributes.settings` / `commands`，Orca `dev reload` 会生成新的授权指纹并要求用户再次确认 `--approve`。
+
+---
+
+## [2026-12-17] 第三步：接入 CodeBuddy & 豆包（国内/国际版通用）积分型额度抓取与圆环适配
+
+- **分支 / Worktree**：`YuLing-YL/Ant-main`
+- **变更摘要**：
+  - **泛化积分型数据源（`src/credit-providers.mjs`）**：
+    - 抽象 `CREDIT_PROVIDER_PRESETS` 通用积分平台预设，支持 **CodeBuddy**（国内版 `codebuddy.cn`、WorkBuddy `workbuddy.cn`、国际版 `codebuddy.ai`、自定义网址）与 **豆包**（国内版 `doubao.com`、国际版 `cici.com`、自定义网址）。
+    - 通过 Orca 内置浏览器 CLI（`orca tab list` / `tab create` / `wait` / `eval` / `tab close`）实现「一键登录 + 低打扰后台抓取」：优先复用已打开的对应标签页，未打开时在后台临时打开读取完立即关闭；遇到未登录页返回 `login_required` 并停止后台自动开窗，避免打扰。
+    - 多策略纯函数解析页面文本中的剩余积分、总积分、近期到期积分，无总积分时自动记录历史最高水位 `highWaterMark` 作为 100% 满环基准，并支持手动设置 `maxBaseline` 与绝对积分预警值 `lowAlertThreshold`。
+  - **合并额度快照与圆环适配（`src/quota-provider.mjs`、`src/hud-manager.mjs`、`src/hud/hud-core.mjs`、`src/hud/mac/QuotaHud.swift`）**：
+    - `createQuotaProvider` 自动合并 `credits-cache.json` 中的可用积分桶（`codebuddy:credits`、`doubao:credits`），与周期限额型 AI 共用 4 个自定义圆环槽位。
+    - 圆环 Tooltip 直接展示精确剩余积分（如 `CodeBuddy · 剩余 1,280 / 2,000 积分 (64%)`）及近期到期积分；支持全局百分比或专属绝对积分预警，macOS 系统通知同步适配积分预警文案。
+  - **Orca 设置、Worker 与面板交互（`naiwa-pet/orca-plugin.json`、`src/orca-worker.mjs`、`src/ui/*`）**：
+    - 新增 `loginCodeBuddy`、`loginDoubao` 命令与 `codebuddy*` / `doubao*` 8 项设置；4 个圆环下拉项新增 `codebuddy:credits` / `doubao:credits`。
+    - 面板新增「积分型 AI 账号（CodeBuddy / 豆包）」配置区（版本切换、自定义网址、满环基准、低分预警、「登录账号」/「抓取积分」按钮、未识别时展示页面文本片段），卡片列表区分为「周期限额型 AI」和「积分余额型 AI」。
+    - Worker 支持后台每 10 分钟及任务完成后对已登录积分账号做节流静默刷新。
+- **涉及文件**：
+  - 新增：`src/credit-providers.mjs`
+  - 修改：`src/quota-provider.mjs`、`src/hud-manager.mjs`、`src/hud/hud-core.mjs`、`src/hud/mac/QuotaHud.swift`、`src/orca-worker.mjs`、`naiwa-pet/orca-plugin.json`、`src/ui/template.html`、`src/ui/styles.css`、`src/ui/panel.js`、`test/naiwa-pet.test.mjs`、`SHARED_CHANGELOG.md`
+- **关键接口 / 约定**：
+  - 积分配置与缓存文件路径：`~/.orca/plugin-data/naiwa-pet/credits-config.json`、`~/.orca/plugin-data/naiwa-pet/credits-cache.json`（可通过 `QUOTA_CREDITS_CONFIG_FILE` / `QUOTA_CREDITS_CACHE_FILE` 覆盖）。
+  - 积分圆环 ID：`codebuddy:credits`（配色 `#06b6d4`）、`doubao:credits`（配色 `#ec4899`）；`kind: "credits"` 的桶携带 `creditsRemaining`、`creditsTotal`、`creditsBaseline`、`creditsLowThreshold`、`creditsExpiringSoon`、`creditsUnit`。
+  - Worker 新增面板 RPC：`credits.get`、`credits.saveConfig`、`credits.login`、`credits.refresh`。

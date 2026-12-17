@@ -848,16 +848,34 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         continue
       }
       let pctText = pct.rounded() == pct ? "\(Int(pct))%" : String(format: "%.1f%%", pct)
-      summaryParts.append("\(id)=\(pctText)")
+      let kind = (bucket["kind"] as? String) ?? "quota"
+      let creditsRemaining = bucket["creditsRemaining"] as? Double
+      let creditsLowThreshold = bucket["creditsLowThreshold"] as? Double
+      let creditsUnit = (bucket["creditsUnit"] as? String) ?? "积分"
+
+      if kind == "credits", let rem = creditsRemaining {
+        let remText = rem.rounded() == rem ? "\(Int(rem))" : String(format: "%.1f", rem)
+        summaryParts.append("\(id)=\(remText)\(creditsUnit)")
+      } else {
+        summaryParts.append("\(id)=\(pctText)")
+      }
 
       let resetAt = (bucket["resetAt"] as? String) ?? ""
       let alertKey = "\(id)|\(resetAt)"
       let group = (bucket["group"] as? String) ?? id
       let win = (bucket["window"] as? String) ?? ""
 
+      let isCreditAbsAlert = (kind == "credits" && (creditsLowThreshold ?? 0) > 0)
+      let isLowNow: Bool = isCreditAbsAlert
+        ? ((creditsRemaining ?? Double.infinity) <= (creditsLowThreshold ?? 0))
+        : (pct <= threshold)
+      let isRecoveredAboveHysteresis: Bool = isCreditAbsAlert
+        ? ((creditsRemaining ?? 0) > ((creditsLowThreshold ?? 0) * 1.15))
+        : (pct > threshold + 5.0)
+
       if notificationsEnabled {
         if let prevPct = lastBucketPercents[id],
-           id == "gemini-5h" || id == "gemini-weekly",
+           id == "gemini-5h" || id == "gemini-weekly" || id == "antigravity:gemini-5h" || id == "antigravity:gemini-weekly",
            (prevPct <= threshold && pct >= 90.0) || (pct - prevPct >= 50.0 && pct >= 80.0) {
           let label = win.isEmpty ? group : "\(group) \(win)"
           HudController.postSystemNotification(
@@ -866,13 +884,19 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
           )
         }
 
-        if pct <= threshold {
+        if isLowNow {
           if !alertedLowBuckets.contains(alertKey) {
             alertedLowBuckets.insert(alertKey)
-            let body = "\(group) \(win) 仅剩 \(pctText)，请留意额度消耗。"
+            let body: String
+            if kind == "credits", let rem = creditsRemaining {
+              let remText = rem.rounded() == rem ? "\(Int(rem))" : String(format: "%.1f", rem)
+              body = "\(group) 仅剩 \(remText) \(creditsUnit)，请留意积分消耗。"
+            } else {
+              body = "\(group) \(win) 仅剩 \(pctText)，请留意额度消耗。"
+            }
             HudController.postSystemNotification(title: "NaiWa Pet 额度预警", message: body)
           }
-        } else if pct > threshold + 5.0 {
+        } else if isRecoveredAboveHysteresis {
           alertedLowBuckets = alertedLowBuckets.filter { !$0.hasPrefix("\(id)|") }
         }
       }

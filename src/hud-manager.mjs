@@ -138,6 +138,12 @@ export function resolveHudPaths(
   const ringConfigFile = env.QUOTA_HUD_RING_CONFIG_FILE
     ? pathApi.resolve(env.QUOTA_HUD_RING_CONFIG_FILE)
     : pathApi.resolve(pluginDataDir, "ring-config.json");
+  const creditsConfigFile = env.QUOTA_CREDITS_CONFIG_FILE
+    ? pathApi.resolve(env.QUOTA_CREDITS_CONFIG_FILE)
+    : pathApi.resolve(pluginDataDir, "credits-config.json");
+  const creditsCacheFile = env.QUOTA_CREDITS_CACHE_FILE
+    ? pathApi.resolve(env.QUOTA_CREDITS_CACHE_FILE)
+    : pathApi.resolve(pluginDataDir, "credits-cache.json");
 
   return {
     pluginDataDir,
@@ -153,6 +159,8 @@ export function resolveHudPaths(
     stateFile,
     historyFile,
     ringConfigFile,
+    creditsConfigFile,
+    creditsCacheFile,
     refreshSec:
       Number.isFinite(Number(env.QUOTA_HUD_REFRESH_SEC)) &&
       Number(env.QUOTA_HUD_REFRESH_SEC) >= 30
@@ -412,6 +420,8 @@ export async function startFloatingHud({
       stateFile,
       historyFile,
       ringConfigFile,
+      creditsConfigFile,
+      creditsCacheFile,
       refreshSec,
       workingRefreshSec,
       targetBundleId,
@@ -459,6 +469,8 @@ export async function startFloatingHud({
         ...env,
         NAIWA_DATA_DIR: pluginDataDir,
         QUOTA_HISTORY_FILE: historyFile,
+        QUOTA_CREDITS_CONFIG_FILE: creditsConfigFile,
+        QUOTA_CREDITS_CACHE_FILE: creditsCacheFile,
       });
 
       let spawnError = null;

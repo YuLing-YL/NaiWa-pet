@@ -28,11 +28,43 @@ const PRESET_RING_OPTIONS = [
   { value: "zcode:weekly", label: "ZCode · 周" },
   { value: "muse:session", label: "Muse · 5h" },
   { value: "muse:weekly", label: "Muse · 周" },
+  { value: "codebuddy:credits", label: "CodeBuddy · 剩余积分" },
+  { value: "doubao:credits", label: "豆包 · 剩余积分" },
 ];
+
+const FALLBACK_CREDIT_PRESETS = {
+  codebuddy: {
+    id: "codebuddy",
+    name: "CodeBuddy",
+    color: "#06b6d4",
+    unit: "积分",
+    regions: {
+      cn: { label: "国内版 (codebuddy.cn)" },
+      workbuddy: { label: "WorkBuddy (workbuddy.cn)" },
+      global: { label: "国际版 (codebuddy.ai)" },
+      custom: { label: "自定义网址" },
+    },
+  },
+  doubao: {
+    id: "doubao",
+    name: "豆包",
+    color: "#ec4899",
+    unit: "积分",
+    regions: {
+      cn: { label: "国内版 (doubao.com)" },
+      global: { label: "国际版 (cici.com)" },
+      custom: { label: "自定义网址" },
+    },
+  },
+};
 
 const state = {
   snapshot: null,
   ringConfig: ["auto", "auto", "auto", "auto"],
+  creditConfig: null,
+  creditCache: {},
+  creditPresets: FALLBACK_CREDIT_PRESETS,
+  creditBusy: {},
   loading: false,
   hudRunning: false,
   hudBusy: false,
@@ -60,6 +92,8 @@ const el = {
     document.getElementById("qm-ring-2"),
     document.getElementById("qm-ring-3"),
   ],
+  creditsStatus: document.getElementById("qm-credits-status"),
+  creditsList: document.getElementById("qm-credits-list"),
   trendBar: document.getElementById("qm-trend-bar"),
   range24hBtn: document.getElementById("qm-range-24h"),
   range7dBtn: document.getElementById("qm-range-7d"),
@@ -225,7 +259,12 @@ function renderRingSelectOptions(statusMsg = null) {
       for (const q of quotas) {
         const opt = document.createElement("option");
         opt.value = q.id;
-        const pct = q.remainingPercent !== null && q.remainingPercent !== undefined ? `${q.remainingPercent}%` : "—";
+        const pct =
+          q.kind === "credits" && q.remainingText
+            ? `${q.remainingText}`
+            : q.remainingPercent !== null && q.remainingPercent !== undefined
+              ? `${q.remainingPercent}%`
+              : "—";
         opt.textContent = `${q.group || q.providerName || q.id} · ${q.window || ""} (${pct})`;
         liveGroup.appendChild(opt);
       }
@@ -275,6 +314,186 @@ function renderRingSelectOptions(statusMsg = null) {
   }
 }
 
+function getCreditStatusBadge(entry) {
+  if (!entry) return { text: "未抓取", cls: "qm-badge--neutral" };
+  if (entry.status === "ok" && typeof entry.remaining === "number") {
+    const rem = entry.remaining.toLocaleString("en-US");
+    const tot = typeof entry.total === "number" && entry.total > 0 ? ` / ${entry.total.toLocaleString("en-US")}` : "";
+    return { text: `剩余 ${rem}${tot} 积分`, cls: "qm-badge--ok" };
+  }
+  if (entry.status === "login_required") {
+    return { text: "需要登录", cls: "qm-badge--warn" };
+  }
+  if (entry.status === "parse_needed") {
+    return { text: "未识别到积分", cls: "qm-badge--warn" };
+  }
+  return { text: "抓取异常", cls: "qm-badge--danger" };
+}
+
+function renderCreditAccounts() {
+  if (!el.creditsList) return;
+  clearElement(el.creditsList);
+
+  const presets = state.creditPresets || FALLBACK_CREDIT_PRESETS;
+  const config = state.creditConfig || {};
+
+  for (const [providerId, preset] of Object.entries(presets)) {
+    const cfg = config[providerId] || {
+      region: "cn",
+      customUrl: "",
+      maxBaseline: 0,
+      lowAlertThreshold: 0,
+    };
+    const entry = state.creditCache?.[providerId] || null;
+    const isBusy = Boolean(state.creditBusy[providerId]);
+
+    const item = document.createElement("div");
+    item.className = "qm-credit-item";
+
+    const head = document.createElement("div");
+    head.className = "qm-credit-head";
+
+    const title = document.createElement("span");
+    title.className = "qm-credit-title";
+    const dot = document.createElement("span");
+    dot.className = "qm-provider-dot";
+    dot.style.background = preset.color || "#38bdf8";
+    title.appendChild(dot);
+    title.appendChild(document.createTextNode(preset.name));
+
+    const badgeInfo = getCreditStatusBadge(entry);
+    const badge = document.createElement("span");
+    badge.className = `qm-badge ${badgeInfo.cls}`;
+    badge.textContent = badgeInfo.text;
+
+    head.appendChild(title);
+    head.appendChild(badge);
+    item.appendChild(head);
+
+    const controls = document.createElement("div");
+    controls.className = "qm-credit-controls";
+
+    // Region select
+    const regionField = document.createElement("label");
+    regionField.className = "qm-credit-field";
+    regionField.textContent = "平台版本";
+    const regionSelect = document.createElement("select");
+    regionSelect.className = "qm-ring-select";
+    for (const [rKey, rMeta] of Object.entries(preset.regions || {})) {
+      const opt = document.createElement("option");
+      opt.value = rKey;
+      opt.textContent = rMeta.label || rKey;
+      regionSelect.appendChild(opt);
+    }
+    regionSelect.value = cfg.region || "cn";
+    regionSelect.addEventListener("change", () => {
+      void saveCreditConfig(providerId, { region: regionSelect.value });
+    });
+    regionField.appendChild(regionSelect);
+    controls.appendChild(regionField);
+
+    // Max baseline input
+    const baseField = document.createElement("label");
+    baseField.className = "qm-credit-field";
+    baseField.textContent = "满环基准(0=自动)";
+    const baseInput = document.createElement("input");
+    baseInput.type = "number";
+    baseInput.min = "0";
+    baseInput.className = "qm-credit-input";
+    baseInput.value = String(cfg.maxBaseline || 0);
+    baseInput.addEventListener("change", () => {
+      const v = Math.max(0, Math.floor(Number(baseInput.value) || 0));
+      void saveCreditConfig(providerId, { maxBaseline: v });
+    });
+    baseField.appendChild(baseInput);
+    controls.appendChild(baseField);
+
+    // Low alert input
+    const alertField = document.createElement("label");
+    alertField.className = "qm-credit-field";
+    alertField.textContent = "低分预警(0=按%)";
+    const alertInput = document.createElement("input");
+    alertInput.type = "number";
+    alertInput.min = "0";
+    alertInput.className = "qm-credit-input";
+    alertInput.value = String(cfg.lowAlertThreshold || 0);
+    alertInput.addEventListener("change", () => {
+      const v = Math.max(0, Math.floor(Number(alertInput.value) || 0));
+      void saveCreditConfig(providerId, { lowAlertThreshold: v });
+    });
+    alertField.appendChild(alertInput);
+    controls.appendChild(alertField);
+
+    item.appendChild(controls);
+
+    if (cfg.region === "custom" || cfg.customUrl) {
+      const urlRow = document.createElement("div");
+      urlRow.className = "qm-credit-url-row";
+      const urlInput = document.createElement("input");
+      urlInput.type = "url";
+      urlInput.className = "qm-credit-input";
+      urlInput.placeholder = "自定义页面地址 (https://...)";
+      urlInput.value = cfg.customUrl || "";
+      urlInput.addEventListener("change", () => {
+        void saveCreditConfig(providerId, { customUrl: urlInput.value.trim() });
+      });
+      urlRow.appendChild(urlInput);
+      item.appendChild(urlRow);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "qm-credit-actions";
+
+    const timeNote = document.createElement("span");
+    timeNote.className = "qm-rings-tip";
+    timeNote.textContent = entry?.checkedAt ? `更新: ${formatTime(entry.checkedAt)}` : "需先在 Orca 浏览器登录";
+    actions.appendChild(timeNote);
+
+    const btns = document.createElement("div");
+    btns.className = "qm-credit-btns";
+
+    const loginBtn = document.createElement("button");
+    loginBtn.type = "button";
+    loginBtn.className = "qm-btn qm-btn--ghost qm-btn--xs";
+    loginBtn.textContent = "登录账号";
+    loginBtn.disabled = isBusy;
+    loginBtn.addEventListener("click", () => void triggerCreditLogin(providerId));
+
+    const fetchBtn = document.createElement("button");
+    fetchBtn.type = "button";
+    fetchBtn.className = "qm-btn qm-btn--primary qm-btn--xs";
+    fetchBtn.textContent = isBusy ? "抓取中..." : "抓取积分";
+    fetchBtn.disabled = isBusy;
+    fetchBtn.addEventListener("click", () => void triggerCreditRefresh(providerId));
+
+    btns.appendChild(loginBtn);
+    btns.appendChild(fetchBtn);
+    actions.appendChild(btns);
+    item.appendChild(actions);
+
+    if (entry?.message) {
+      const msg = document.createElement("p");
+      msg.className = "qm-credit-msg";
+      msg.textContent = entry.message;
+      item.appendChild(msg);
+    }
+
+    if (entry?.status === "parse_needed" && entry?.rawExcerpt) {
+      const det = document.createElement("details");
+      det.className = "qm-credit-excerpt";
+      const sum = document.createElement("summary");
+      sum.textContent = "查看抓取到的页面文本片段";
+      const pre = document.createElement("pre");
+      pre.textContent = entry.rawExcerpt;
+      det.appendChild(sum);
+      det.appendChild(pre);
+      item.appendChild(det);
+    }
+
+    el.creditsList.appendChild(item);
+  }
+}
+
 function buildSparklineSvg(points, statusKey) {
   const svgNs = "http://www.w3.org/2000/svg";
   const width = 96;
@@ -305,118 +524,170 @@ function buildSparklineSvg(points, statusKey) {
   return svg;
 }
 
-function renderQuotaCards(quotas, history) {
-  const grid = document.createElement("div");
-  grid.className = "qm-grid";
+function buildQuotaCardNode(item, history) {
+  const card = document.createElement("article");
+  card.className = "qm-card";
 
-  for (const item of quotas) {
-    const card = document.createElement("article");
-    card.className = "qm-card";
+  const top = document.createElement("div");
+  top.className = "qm-card-top";
 
-    const top = document.createElement("div");
-    top.className = "qm-card-top";
+  const titleBox = document.createElement("div");
+  const title = document.createElement("h3");
+  title.className = "qm-card-title";
+  if (item.color) {
+    const dot = document.createElement("span");
+    dot.className = "qm-provider-dot";
+    dot.style.background = item.color;
+    title.appendChild(dot);
+  }
+  title.appendChild(document.createTextNode(item.group || "未知模型分组"));
+  titleBox.appendChild(title);
 
-    const titleBox = document.createElement("div");
-    const title = document.createElement("h3");
-    title.className = "qm-card-title";
-    if (item.color) {
-      const dot = document.createElement("span");
-      dot.className = "qm-provider-dot";
-      dot.style.background = item.color;
-      title.appendChild(dot);
-    }
-    title.appendChild(document.createTextNode(item.group || "未知模型分组"));
-    titleBox.appendChild(title);
+  if (item.window || item.bucketName) {
+    const win = document.createElement("span");
+    win.className = "qm-card-window";
+    win.textContent =
+      item.bucketName && item.window && item.bucketName !== item.window
+        ? `${item.window} · ${item.bucketName}`
+        : item.bucketName || item.window;
+    titleBox.appendChild(win);
+  }
 
-    if (item.window || item.bucketName) {
-      const win = document.createElement("span");
-      win.className = "qm-card-window";
-      win.textContent =
-        item.bucketName && item.window && item.bucketName !== item.window
-          ? `${item.window} · ${item.bucketName}`
-          : item.bucketName || item.window;
-      titleBox.appendChild(win);
-    }
-
-    const pct = document.createElement("span");
-    const statusKey = item.status || "unknown";
-    pct.className = `qm-pct qm-pct--${statusKey}`;
+  const pct = document.createElement("span");
+  const statusKey = item.status || "unknown";
+  pct.className = `qm-pct qm-pct--${statusKey}`;
+  if (item.kind === "credits" && item.remainingText) {
+    pct.textContent = item.remainingText;
+  } else {
     pct.textContent =
       item.remainingPercent !== null && item.remainingPercent !== undefined
         ? `${item.remainingPercent}%`
         : item.remainingText || "—";
-
-    top.appendChild(titleBox);
-    top.appendChild(pct);
-    card.appendChild(top);
-
-    const track = document.createElement("div");
-    track.className = "qm-bar-track";
-    const fill = document.createElement("div");
-    fill.className = `qm-bar-fill qm-bar-fill--${statusKey}`;
-    const widthVal =
-      item.remainingPercent !== null && item.remainingPercent !== undefined
-        ? Math.max(0, Math.min(100, item.remainingPercent))
-        : 0;
-    fill.style.width = `${widthVal}%`;
-    track.appendChild(fill);
-    card.appendChild(track);
-
-    const meta = document.createElement("div");
-    meta.className = "qm-card-meta";
-
-    const leftMeta = document.createElement("span");
-    leftMeta.textContent = item.remainingText ? `余量: ${item.remainingText}` : "Orca 账户实时额度";
-
-    const rightMeta = document.createElement("span");
-    rightMeta.textContent = formatResetLabel(item.resetAt, item.remainingPercent);
-
-    meta.appendChild(leftMeta);
-    meta.appendChild(rightMeta);
-    card.appendChild(meta);
-
-    const trend =
-      item.id && history
-        ? history.ranges?.[state.trendRange]?.[item.id] ||
-          history.ranges?.[state.trendRange]?.[item.legacyId] ||
-          history.buckets?.[item.id] ||
-          history.buckets?.[item.legacyId] ||
-          null
-        : null;
-    if (trend && Array.isArray(trend.points) && trend.points.length >= 2) {
-      const trendRow = document.createElement("div");
-      trendRow.className = "qm-trend-row";
-      trendRow.appendChild(buildSparklineSvg(trend.points, statusKey));
-
-      const etaPill = document.createElement("span");
-      etaPill.className = "qm-eta-pill";
-      if (trend.burnRatePerHour && trend.etaText) {
-        etaPill.textContent = `-${trend.burnRatePerHour}%/h · ${trend.etaText}`;
-        if (trend.willExhaustBeforeReset === false) {
-          etaPill.classList.add("qm-eta-pill--ok");
-        } else if (trend.etaMinutes !== null && trend.etaMinutes <= 60) {
-          etaPill.classList.add("qm-eta-pill--critical");
-        } else if (trend.etaMinutes !== null && trend.etaMinutes <= 180) {
-          etaPill.classList.add("qm-eta-pill--warn");
-        }
-      } else {
-        etaPill.textContent = `近 ${trend.points.length} 次采样 · 消耗平稳`;
-      }
-      trendRow.appendChild(etaPill);
-      card.appendChild(trendRow);
-    }
-
-    if (item.modelsSummary) {
-      const desc = document.createElement("p");
-      desc.className = "qm-card-desc";
-      desc.textContent = item.modelsSummary;
-      card.appendChild(desc);
-    }
-
-    grid.appendChild(card);
   }
 
-  return grid;
+  top.appendChild(titleBox);
+  top.appendChild(pct);
+  card.appendChild(top);
+
+  const track = document.createElement("div");
+  track.className = "qm-bar-track";
+  const fill = document.createElement("div");
+  fill.className = `qm-bar-fill qm-bar-fill--${statusKey}`;
+  const widthVal =
+    item.remainingPercent !== null && item.remainingPercent !== undefined
+      ? Math.max(0, Math.min(100, item.remainingPercent))
+      : 0;
+  fill.style.width = `${widthVal}%`;
+  track.appendChild(fill);
+  card.appendChild(track);
+
+  const meta = document.createElement("div");
+  meta.className = "qm-card-meta";
+
+  const leftMeta = document.createElement("span");
+  if (item.kind === "credits") {
+    leftMeta.textContent = `满环比例: ${item.remainingPercent ?? "—"}%（基准 ${item.creditsBaseline ?? "自动"}）`;
+  } else {
+    leftMeta.textContent = item.remainingText ? `余量: ${item.remainingText}` : "Orca 账户实时额度";
+  }
+
+  const rightMeta = document.createElement("span");
+  if (item.kind === "credits") {
+    if (typeof item.creditsExpiringSoon === "number" && item.creditsExpiringSoon > 0) {
+      const expPill = document.createElement("span");
+      expPill.className = "qm-expiry-pill";
+      expPill.textContent = `近期到期 ${item.creditsExpiringSoon.toLocaleString("en-US")}`;
+      rightMeta.appendChild(expPill);
+    } else {
+      rightMeta.textContent = "积分余额";
+    }
+  } else {
+    rightMeta.textContent = formatResetLabel(item.resetAt, item.remainingPercent);
+  }
+
+  meta.appendChild(leftMeta);
+  meta.appendChild(rightMeta);
+  card.appendChild(meta);
+
+  const trend =
+    item.id && history
+      ? history.ranges?.[state.trendRange]?.[item.id] ||
+        history.ranges?.[state.trendRange]?.[item.legacyId] ||
+        history.buckets?.[item.id] ||
+        history.buckets?.[item.legacyId] ||
+        null
+      : null;
+  if (trend && Array.isArray(trend.points) && trend.points.length >= 2) {
+    const trendRow = document.createElement("div");
+    trendRow.className = "qm-trend-row";
+    trendRow.appendChild(buildSparklineSvg(trend.points, statusKey));
+
+    const etaPill = document.createElement("span");
+    etaPill.className = "qm-eta-pill";
+    if (trend.burnRatePerHour && trend.etaText) {
+      etaPill.textContent = `-${trend.burnRatePerHour}%/h · ${trend.etaText}`;
+      if (trend.willExhaustBeforeReset === false) {
+        etaPill.classList.add("qm-eta-pill--ok");
+      } else if (trend.etaMinutes !== null && trend.etaMinutes <= 60) {
+        etaPill.classList.add("qm-eta-pill--critical");
+      } else if (trend.etaMinutes !== null && trend.etaMinutes <= 180) {
+        etaPill.classList.add("qm-eta-pill--warn");
+      }
+    } else {
+      etaPill.textContent = `近 ${trend.points.length} 次采样 · 消耗平稳`;
+    }
+    trendRow.appendChild(etaPill);
+    card.appendChild(trendRow);
+  }
+
+  if (item.modelsSummary) {
+    const desc = document.createElement("p");
+    desc.className = "qm-card-desc";
+    desc.textContent = item.modelsSummary;
+    card.appendChild(desc);
+  }
+
+  return card;
+}
+
+function renderQuotaCards(quotas, history) {
+  const wrap = document.createElement("div");
+  wrap.className = "qm-content";
+
+  const creditItems = quotas.filter((q) => q.kind === "credits");
+  const rateItems = quotas.filter((q) => q.kind !== "credits");
+
+  if (rateItems.length > 0 && creditItems.length > 0) {
+    const rateLabel = document.createElement("div");
+    rateLabel.className = "qm-section-label";
+    rateLabel.textContent = "周期限额型 AI";
+    wrap.appendChild(rateLabel);
+  }
+  if (rateItems.length > 0) {
+    const grid = document.createElement("div");
+    grid.className = "qm-grid";
+    for (const item of rateItems) {
+      grid.appendChild(buildQuotaCardNode(item, history));
+    }
+    wrap.appendChild(grid);
+  }
+
+  if (creditItems.length > 0) {
+    if (rateItems.length > 0) {
+      const creditLabel = document.createElement("div");
+      creditLabel.className = "qm-section-label";
+      creditLabel.textContent = "积分余额型 AI";
+      wrap.appendChild(creditLabel);
+    }
+    const creditGrid = document.createElement("div");
+    creditGrid.className = "qm-grid";
+    for (const item of creditItems) {
+      creditGrid.appendChild(buildQuotaCardNode(item, history));
+    }
+    wrap.appendChild(creditGrid);
+  }
+
+  return wrap;
 }
 
 function renderDiagnosticCard(snapshot) {
@@ -561,6 +832,70 @@ async function requestWorker(name, input = {}) {
   return orcaApi.plugin.request(name, input);
 }
 
+async function loadCreditState() {
+  try {
+    const res = await requestWorker("credits.get", {});
+    if (res?.presets) state.creditPresets = res.presets;
+    if (res?.config) state.creditConfig = res.config;
+    if (res?.cache) state.creditCache = res.cache;
+    renderCreditAccounts();
+  } catch {
+    renderCreditAccounts();
+  }
+}
+
+async function saveCreditConfig(providerId, patch) {
+  try {
+    if (el.creditsStatus) el.creditsStatus.textContent = "保存中...";
+    const res = await requestWorker("credits.saveConfig", { providerId, patch });
+    if (res?.config) state.creditConfig = res.config;
+    if (res?.cache) state.creditCache = res.cache;
+    if (res?.snapshot) renderSnapshot(res.snapshot);
+    renderCreditAccounts();
+    if (el.creditsStatus) el.creditsStatus.textContent = "已保存";
+  } catch (err) {
+    if (el.creditsStatus) {
+      el.creditsStatus.textContent = `保存失败: ${err?.message || "未知错误"}`;
+    }
+  }
+}
+
+async function triggerCreditLogin(providerId) {
+  try {
+    if (el.creditsStatus) el.creditsStatus.textContent = "正在打开浏览器...";
+    const res = await requestWorker("credits.login", { providerId });
+    if (el.creditsStatus) {
+      el.creditsStatus.textContent = res?.ok
+        ? "请在打开的网页中登录，完成后点「抓取积分」"
+        : res?.error || "打开失败";
+    }
+  } catch (err) {
+    if (el.creditsStatus) {
+      el.creditsStatus.textContent = `打开失败: ${err?.message || "未知错误"}`;
+    }
+  }
+}
+
+async function triggerCreditRefresh(providerId) {
+  state.creditBusy[providerId] = true;
+  renderCreditAccounts();
+  if (el.creditsStatus) el.creditsStatus.textContent = "正在读取页面积分...";
+  try {
+    const res = await requestWorker("credits.refresh", { providerId });
+    if (res?.config) state.creditConfig = res.config;
+    if (res?.cache) state.creditCache = res.cache;
+    if (res?.snapshot) renderSnapshot(res.snapshot);
+    if (el.creditsStatus) el.creditsStatus.textContent = "抓取完成";
+  } catch (err) {
+    if (el.creditsStatus) {
+      el.creditsStatus.textContent = `抓取失败: ${err?.message || "未知错误"}`;
+    }
+  } finally {
+    state.creditBusy[providerId] = false;
+    renderCreditAccounts();
+  }
+}
+
 async function requestQuota(args = {}) {
   if (state.loading) return;
   setButtonsBusy(true);
@@ -678,7 +1013,7 @@ function exportQuotaData(format) {
   }
 
   const rows = [
-    "type,bucket_id,group,window,timestamp,remaining_percent,burn_rate_per_hour,eta_text,reset_at",
+    "type,bucket_id,group,window,timestamp,remaining_percent,remaining_text,burn_rate_per_hour,eta_text,reset_at",
   ];
   const escapeCsv = (val) => {
     const s = val === null || val === undefined ? "" : String(val);
@@ -695,6 +1030,7 @@ function exportQuotaData(format) {
         q.window || q.bucketName || "",
         snap.checkedAt || new Date().toISOString(),
         q.remainingPercent ?? "",
+        q.remainingText || "",
         trend?.burnRatePerHour ?? "",
         trend?.etaText ?? "",
         q.resetAt || "",
@@ -711,6 +1047,7 @@ function exportQuotaData(format) {
           q.window || q.bucketName || "",
           new Date(pt.ts).toISOString(),
           pt.pct,
+          "",
           "",
           "",
           q.resetAt || "",
@@ -760,6 +1097,7 @@ el.demoBtn.addEventListener("click", () => {
 function init() {
   syncTheme();
   renderRingSelectOptions();
+  renderCreditAccounts();
   if (window.orca?.on) {
     window.orca.on("theme", (theme) => syncTheme(theme));
   }
@@ -778,8 +1116,13 @@ function init() {
         renderRingSelectOptions();
       }
     });
+    window.orca.plugin.on("credits.updated", (payload) => {
+      if (payload?.config) state.creditConfig = payload.config;
+      if (payload?.cache) state.creditCache = payload.cache;
+      renderCreditAccounts();
+    });
   }
-  void requestQuota({ forceRefresh: false, preview: false });
+  void Promise.all([requestQuota({ forceRefresh: false, preview: false }), loadCreditState()]);
 }
 
 init();

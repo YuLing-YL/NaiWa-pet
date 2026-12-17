@@ -30,6 +30,8 @@ export const AUTO_RING_PRIORITY = [
   "opencode-go:session",
   "zcode:session",
   "muse:session",
+  "codebuddy:credits",
+  "doubao:credits",
 ];
 
 const LEGACY_ID_MAP = {
@@ -75,6 +77,8 @@ const SLOT_COLOR_TABLE = {
   "zcode:weekly": "#65a30d",
   "muse:session": "#8b5cf6",
   "muse:weekly": "#7c3aed",
+  "codebuddy:credits": "#06b6d4",
+  "doubao:credits": "#ec4899",
 };
 
 const SLOT_LABEL_TABLE = {
@@ -111,6 +115,8 @@ const SLOT_LABEL_TABLE = {
   "zcode:weekly": "ZCode 周",
   "muse:session": "Muse 5h",
   "muse:weekly": "Muse 周",
+  "codebuddy:credits": "CodeBuddy",
+  "doubao:credits": "豆包",
 };
 
 export function normalizeLowThreshold(val) {
@@ -274,22 +280,47 @@ function getSlotResetPriority(slot) {
   return 1;
 }
 
+function isSlotLow(slot, threshold) {
+  const item = slot?.item;
+  if (!item || slot?.hidden) return false;
+  if (
+    item.kind === "credits" &&
+    typeof item.creditsRemaining === "number" &&
+    typeof item.creditsLowThreshold === "number" &&
+    item.creditsLowThreshold > 0
+  ) {
+    return item.creditsRemaining <= item.creditsLowThreshold;
+  }
+  const pct = item.remainingPercent;
+  return typeof pct === "number" && pct <= threshold;
+}
+
+function isSlotZero(slot) {
+  const item = slot?.item;
+  if (!item || slot?.hidden) return false;
+  if (item.kind === "credits" && typeof item.creditsRemaining === "number") {
+    return item.creditsRemaining <= 0;
+  }
+  const pct = item.remainingPercent;
+  return typeof pct === "number" && pct <= 0;
+}
+
 export function evaluateQuotaVisualState(slots, lowThreshold = DEFAULT_LOW_THRESHOLD) {
   const threshold = normalizeLowThreshold(lowThreshold);
   const safeSlots = Array.isArray(slots) ? slots : [];
-  const alertFlags = safeSlots.map((slot) => {
-    if (slot?.hidden) return false;
-    const pct = slot?.item?.remainingPercent;
-    return typeof pct === "number" && pct <= threshold;
+  const alertFlags = safeSlots.map((slot) => isSlotLow(slot, threshold));
+
+  const visibleSlots = safeSlots.filter((slot) => {
+    if (slot?.hidden || !slot?.item) return false;
+    return (
+      typeof slot.item.remainingPercent === "number" ||
+      typeof slot.item.creditsRemaining === "number"
+    );
   });
 
-  const visibleWithPct = safeSlots.filter(
-    (slot) => !slot?.hidden && typeof slot?.item?.remainingPercent === "number",
-  );
+  const isQuotaWeak = visibleSlots.some((slot) => isSlotLow(slot, threshold));
 
-  const isQuotaWeak = visibleWithPct.some((slot) => slot.item.remainingPercent <= threshold);
-
-  const zeroSlots = visibleWithPct.filter((slot) => slot.item.remainingPercent <= 0);
+  const zeroSlots = visibleSlots.filter((slot) => isSlotZero(slot));
   const isQuotaDead = zeroSlots.length > 0;
   let deadResetAt = null;
   if (isQuotaDead) {
@@ -384,22 +415,43 @@ function formatClockHHMM(isoStr) {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+function formatCreditNumber(n) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "";
+  return Number.isInteger(n) ? n.toLocaleString("en-US") : String(n);
+}
+
 export function formatGaugeTooltip(
   slot,
   { isStale = false, lastGoodCheckedAt = null, lastErrorMessage = "", credits = null, nowMs = Date.now() } = {},
 ) {
   if (!slot || slot.hidden) return "";
   const parts = [];
-  if (slot.item && typeof slot.item.remainingPercent === "number") {
+  if (slot.item?.kind === "credits" && typeof slot.item.creditsRemaining === "number") {
+    const remTxt = formatCreditNumber(slot.item.creditsRemaining);
+    const totalTxt =
+      typeof slot.item.creditsTotal === "number" && slot.item.creditsTotal > 0
+        ? ` / ${formatCreditNumber(slot.item.creditsTotal)}`
+        : "";
+    const unit = slot.item.creditsUnit || "积分";
+    const pctSuffix =
+      typeof slot.item.remainingPercent === "number" ? ` (${slot.item.remainingPercent}%)` : "";
+    let line = `${slot.label} · 剩余 ${remTxt}${totalTxt} ${unit}${pctSuffix}`;
+    if (typeof slot.item.creditsExpiringSoon === "number" && slot.item.creditsExpiringSoon > 0) {
+      line += ` · 近期到期 ${formatCreditNumber(slot.item.creditsExpiringSoon)}`;
+    }
+    parts.push(line);
+  } else if (slot.item && typeof slot.item.remainingPercent === "number") {
     const resetTxt = formatCompactReset(slot.item.resetAt, slot.item.remainingPercent, nowMs);
     parts.push(`${slot.label} · ${slot.item.remainingPercent}% · ${resetTxt}`);
   } else {
     parts.push(`${slot.label} · 暂无数据`);
   }
 
-  const creditsTxt = formatCreditsCompact(credits);
-  if (creditsTxt) {
-    parts.push(creditsTxt);
+  if (slot.item?.kind !== "credits") {
+    const creditsTxt = formatCreditsCompact(credits);
+    if (creditsTxt) {
+      parts.push(creditsTxt);
+    }
   }
 
   if (isStale) {
