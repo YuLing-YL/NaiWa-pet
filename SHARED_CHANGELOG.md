@@ -14,6 +14,8 @@
 
 ## [2026-12-17] 仓库解绑与 `YuLing-YL/NaiWa-pet` 初始化
 
+- **回滚编号**：`5ed7321`
+
 - **分支 / Worktree**：`YuLing-YL/Ant-main`（`/Users/yuling/orca/workspaces/usage to orca/Ant-main`）
 - **变更摘要**：
   - 解除与原 `YuLing-YL/Long-tigravity` 仓库的远程绑定（原项目 `/Users/yuling/code/plugins/antigravity额度显示` 不受任何影响）。
@@ -24,6 +26,8 @@
 ---
 
 ## [2026-12-17] 第一步：迁移为 Orca 原生插件（`naiwa-pet/`）
+
+- **回滚编号**：`0765877`
 
 - **分支 / Worktree**：`YuLing-YL/Ant-main`
 - **变更摘要**：
@@ -41,6 +45,8 @@
 ---
 
 ## [2026-12-17] 第二步：接入 Orca 全平台多 AI 额度与 4 圆环自定义变量设置
+
+- **回滚编号**：`900ee4a`
 
 - **分支 / Worktree**：`YuLing-YL/Ant-main`
 - **变更摘要**：
