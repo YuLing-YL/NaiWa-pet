@@ -1,14 +1,8 @@
-import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from "@modelcontextprotocol/ext-apps";
-
-const app = new App({ name: "Long-tigravity", version: "1.1.0" }, {});
-
 const state = {
   snapshot: null,
   loading: false,
+  hudRunning: false,
+  hudBusy: false,
   isDemoMode: false,
   trendRange: "24h",
 };
@@ -16,6 +10,7 @@ const state = {
 const el = {
   subtitle: document.getElementById("qm-subtitle"),
   statusBadge: document.getElementById("qm-status-badge"),
+  hudBtn: document.getElementById("qm-hud-btn"),
   demoBtn: document.getElementById("qm-demo-btn"),
   refreshBtn: document.getElementById("qm-refresh-btn"),
   summary: document.getElementById("qm-summary"),
@@ -33,14 +28,12 @@ const el = {
   rawPre: document.getElementById("qm-raw-pre"),
 };
 
-function applyContext(ctx) {
-  if (!ctx) return;
-  if (ctx.theme) {
-    applyDocumentTheme(ctx.theme);
-  }
-  if (ctx.styles?.variables) {
-    applyHostStyleVariables(ctx.styles.variables);
-  }
+function syncTheme(themePayload) {
+  const isDark =
+    themePayload?.colorScheme === "dark" ||
+    themePayload === "dark" ||
+    document.documentElement.classList.contains("dark");
+  document.documentElement.dataset.theme = isDark ? "dark" : "light";
 }
 
 function clearElement(node) {
@@ -70,15 +63,27 @@ function formatResetLabel(resetAt, remainingPercent) {
   }
   const diffMs = target.getTime() - Date.now();
   if (diffMs <= 0) {
-    return `重置: ${target.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}`;
+    return `重置: ${target.toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    })}`;
   }
   const totalMin = Math.floor(diffMs / 60000);
   const days = Math.floor(totalMin / (24 * 60));
   const hours = Math.floor((totalMin % (24 * 60)) / 60);
   const mins = totalMin % 60;
   const rel =
-    days > 0 ? `${days} 天 ${hours} 小时后` : hours > 0 ? `${hours} 小时 ${mins} 分钟后` : `${mins} 分钟后`;
-  return `${rel}重置 (${target.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })})`;
+    days > 0
+      ? `${days} 天 ${hours} 小时后`
+      : hours > 0
+        ? `${hours} 小时 ${mins} 分钟后`
+        : `${mins} 分钟后`;
+  return `${rel}重置 (${target.toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  })})`;
 }
 
 function getBadgeInfo(snapshot) {
@@ -94,10 +99,27 @@ function getBadgeInfo(snapshot) {
       ? { text: `缓存 · ${snapshot.cacheAgeSec}s 前`, cls: "qm-badge--ok" }
       : { text: "实时数据", cls: "qm-badge--ok" };
   }
-  if (snapshot.status === "cli_missing" || snapshot.status === "auth_required" || snapshot.status === "api_key_mode") {
+  if (
+    snapshot.status === "cli_missing" ||
+    snapshot.status === "auth_required" ||
+    snapshot.status === "api_key_mode"
+  ) {
     return { text: "需要配置", cls: "qm-badge--warn" };
   }
   return { text: "查询异常", cls: "qm-badge--danger" };
+}
+
+function updateHudButton(hudStatus) {
+  if (hudStatus && typeof hudStatus.running === "boolean") {
+    state.hudRunning = hudStatus.running;
+  }
+  if (!el.hudBtn) return;
+  el.hudBtn.disabled = state.hudBusy;
+  if (state.hudBusy) {
+    el.hudBtn.textContent = state.hudRunning ? "关闭中..." : "启动中...";
+  } else {
+    el.hudBtn.textContent = state.hudRunning ? "关闭桌宠" : "打开桌宠";
+  }
 }
 
 function setButtonsBusy(busy) {
@@ -282,7 +304,7 @@ function renderDiagnosticCard(snapshot) {
   previewBtn.className = "qm-btn qm-btn--ghost";
   previewBtn.textContent = "预览示例界面效果";
   previewBtn.addEventListener("click", () => {
-    void triggerTool({ preview: true });
+    void requestQuota({ preview: true });
   });
   actions.appendChild(previewBtn);
 
@@ -291,7 +313,7 @@ function renderDiagnosticCard(snapshot) {
   retryBtn.className = "qm-btn qm-btn--primary";
   retryBtn.textContent = "重新检测";
   retryBtn.addEventListener("click", () => {
-    void triggerTool({ forceRefresh: true });
+    void requestQuota({ forceRefresh: true });
   });
   actions.appendChild(retryBtn);
 
@@ -370,18 +392,27 @@ function renderLoading(message = "正在查询剩余额度...") {
   el.content.appendChild(loading);
 }
 
-async function triggerTool(args) {
+async function requestWorker(name, input = {}) {
+  const orcaApi = window.orca;
+  if (!orcaApi?.plugin?.request) {
+    throw new Error("当前运行环境未挂载 Orca 插件桥接 (orca.plugin.request)");
+  }
+  return orcaApi.plugin.request(name, input);
+}
+
+async function requestQuota(args = {}) {
   if (state.loading) return;
   setButtonsBusy(true);
+  if (!state.snapshot) {
+    renderLoading(args.preview ? "正在生成示例预览..." : "正在读取当前额度...");
+  }
   try {
-    const result = await app.callServerTool({
-      name: "refresh_quota",
-      arguments: args,
-    });
-    if (result?.structuredContent) {
-      renderSnapshot(result.structuredContent);
-    } else if (result?.content?.[0]?.text) {
-      renderLoading(result.content[0].text);
+    const res = await requestWorker("quota.get", args);
+    if (res?.hud) {
+      updateHudButton(res.hud);
+    }
+    if (res?.snapshot) {
+      renderSnapshot(res.snapshot);
     }
   } catch (err) {
     renderSnapshot({
@@ -389,12 +420,36 @@ async function triggerTool(args) {
       isDemo: false,
       checkedAt: new Date().toISOString(),
       quotas: [],
-      message: "调用 MCP 工具刷新失败，请检查插件运行状态。",
-      hints: ["可在 Customizations > Installed > Long-tigravity > MCP 中重启服务。"],
+      message: "调用 Orca 插件后台查询额度失败，请确认插件已启用。",
+      hints: ["可在 Orca Settings > Plugins 中确认 NaiWa Pet 已启用并授权。"],
       errorDetail: err?.message || String(err),
     });
   } finally {
     setButtonsBusy(false);
+  }
+}
+
+async function toggleHud() {
+  if (state.hudBusy) return;
+  state.hudBusy = true;
+  updateHudButton();
+  try {
+    const res = await requestWorker("hud.toggle", {});
+    if (res?.hud) {
+      updateHudButton(res.hud);
+      if (res.hud.error) {
+        el.notice.hidden = false;
+        el.notice.className = "qm-notice qm-notice--warn";
+        el.notice.textContent = res.hud.error;
+      }
+    }
+  } catch (err) {
+    el.notice.hidden = false;
+    el.notice.className = "qm-notice qm-notice--danger";
+    el.notice.textContent = `切换悬浮桌宠失败: ${err?.message || String(err)}`;
+  } finally {
+    state.hudBusy = false;
+    updateHudButton();
   }
 }
 
@@ -407,7 +462,19 @@ function setTrendRange(nextRange) {
   }
 }
 
-function downloadExportFile(filename, mimeType, textContent) {
+async function downloadExportFile(filename, mimeType, textContent) {
+  if (window.orca?.files?.saveAs) {
+    try {
+      await window.orca.files.saveAs({
+        suggestedName: filename,
+        mimeType,
+        data: textContent,
+      });
+      return;
+    } catch {
+      // Fall back to browser download if saveAs is unavailable
+    }
+  }
   const blob = new Blob([textContent], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -424,15 +491,17 @@ function exportQuotaData(format) {
   if (!snap) return;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   if (format === "json") {
-    downloadExportFile(
-      `long-tigravity-quota-${stamp}.json`,
+    void downloadExportFile(
+      `naiwa-pet-quota-${stamp}.json`,
       "application/json;charset=utf-8",
       `${JSON.stringify({ range: state.trendRange, snapshot: snap }, null, 2)}\n`,
     );
     return;
   }
 
-  const rows = ["type,bucket_id,group,window,timestamp,remaining_percent,burn_rate_per_hour,eta_text,reset_at"];
+  const rows = [
+    "type,bucket_id,group,window,timestamp,remaining_percent,burn_rate_per_hour,eta_text,reset_at",
+  ];
   const escapeCsv = (val) => {
     const s = val === null || val === undefined ? "" : String(val);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -473,71 +542,47 @@ function exportQuotaData(format) {
       );
     }
   }
-  downloadExportFile(`long-tigravity-quota-${state.trendRange}-${stamp}.csv`, "text/csv;charset=utf-8", `${rows.join("\n")}\n`);
+  void downloadExportFile(
+    `naiwa-pet-quota-${state.trendRange}-${stamp}.csv`,
+    "text/csv;charset=utf-8",
+    `${rows.join("\n")}\n`,
+  );
 }
 
 el.range24hBtn.addEventListener("click", () => setTrendRange("24h"));
 el.range7dBtn.addEventListener("click", () => setTrendRange("7d"));
 el.exportJsonBtn.addEventListener("click", () => exportQuotaData("json"));
 el.exportCsvBtn.addEventListener("click", () => exportQuotaData("csv"));
+el.hudBtn?.addEventListener("click", () => void toggleHud());
 
 el.refreshBtn.addEventListener("click", () => {
-  void triggerTool({ forceRefresh: true, preview: false });
+  void requestQuota({ forceRefresh: true, preview: false });
 });
 
 el.demoBtn.addEventListener("click", () => {
   if (state.isDemoMode) {
-    void triggerTool({ forceRefresh: false, preview: false });
+    void requestQuota({ forceRefresh: false, preview: false });
   } else {
-    void triggerTool({ preview: true });
+    void requestQuota({ preview: true });
   }
 });
 
-// Register all handlers BEFORE calling app.connect() so initial tool payloads are not missed.
-app.ontoolinput = ({ arguments: args }) => {
-  if (args?.preview) {
-    renderLoading("正在生成示例预览...");
-  } else {
-    renderLoading("正在读取当前 Antigravity 额度...");
+function init() {
+  syncTheme();
+  if (window.orca?.on) {
+    window.orca.on("theme", (theme) => syncTheme(theme));
   }
-};
-
-app.ontoolresult = (result) => {
-  setButtonsBusy(false);
-  if (result?.structuredContent) {
-    renderSnapshot(result.structuredContent);
-    return;
-  }
-  const fallbackText = result?.content?.[0]?.text || "未收到结构化额度数据。";
-  renderSnapshot({
-    status: "error",
-    isDemo: false,
-    checkedAt: new Date().toISOString(),
-    quotas: [],
-    message: fallbackText,
-    hints: ["请点击「刷新」重试，或点击「预览示例界面效果」查看布局。"],
-  });
-};
-
-app.onhostcontextchanged = (ctx) => {
-  applyContext(ctx);
-};
-
-async function init() {
-  try {
-    await app.connect();
-    applyContext(app.getHostContext());
-  } catch (err) {
-    renderSnapshot({
-      status: "error",
-      isDemo: false,
-      checkedAt: new Date().toISOString(),
-      quotas: [],
-      message: "未能连接到 Antigravity MCP App 宿主通道。",
-      hints: ["请在 Antigravity App 的侧边栏或对话中打开本插件。"],
-      errorDetail: err?.message || String(err),
+  if (window.orca?.plugin?.on) {
+    window.orca.plugin.on("hud.changed", (hud) => {
+      updateHudButton(hud);
+    });
+    window.orca.plugin.on("quota.updated", (snapshot) => {
+      if (snapshot) {
+        renderSnapshot(snapshot);
+      }
     });
   }
+  void requestQuota({ forceRefresh: false, preview: false });
 }
 
-void init();
+init();

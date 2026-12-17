@@ -1,0 +1,455 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHistoryStore, getDemoHistory } from "./history-store.mjs";
+import {
+  isHudRunning,
+  readDesiredHudOpen,
+  resolveHudPaths,
+  startFloatingHud,
+  stopFloatingHud,
+  writeActivitySnapshot,
+} from "./hud-manager.mjs";
+import { createQuotaProvider, formatQuotaSummaryText, getDemoSnapshot } from "./quota-provider.mjs";
+
+function getDistDir() {
+  if (typeof __dirname === "string") {
+    return path.resolve(__dirname);
+  }
+  return path.dirname(fileURLToPath(import.meta.url));
+}
+
+function getEnvBaseOptions(env = process.env) {
+  return {
+    env,
+    platform: process.platform,
+    baseDir: getDistDir(),
+  };
+}
+
+let activeRuntime = null;
+
+export default function activate(orca, testOverrides = {}) {
+  if (activeRuntime) {
+    void deactivate();
+  }
+
+  const env = testOverrides.env || process.env;
+  const baseDir = testOverrides.baseDir || getDistDir();
+  const platform = testOverrides.platform || process.platform;
+  const paths = resolveHudPaths(env, platform, baseDir);
+
+  const provider =
+    testOverrides.provider || createQuotaProvider(testOverrides.providerOptions);
+  const historyStore =
+    testOverrides.historyStore || createHistoryStore({ filePath: paths.historyFile });
+  const startHudFn = testOverrides.startFloatingHud || startFloatingHud;
+  const stopHudFn = testOverrides.stopFloatingHud || stopFloatingHud;
+  const isHudRunningFn = testOverrides.isHudRunning || isHudRunning;
+
+  // Map<key, { ts: number, workspaceId: string | null }>
+  const workingEntries = new Map();
+  const disposables = [];
+  let heartbeatTimer = null;
+  let lastSnapshot = null;
+  let lastHudStatus = {
+    running: false,
+    pid: null,
+    mode: "active-app",
+    refreshSec: paths.refreshSec,
+    workingRefreshSec: paths.workingRefreshSec,
+    htmlPath: paths.hudHtml,
+    error: null,
+  };
+  let disposed = false;
+
+  function logInfo(msg) {
+    try {
+      orca.log?.(`[naiwa-pet] ${msg}`);
+    } catch {
+      // Ignore log failures
+    }
+  }
+
+  function buildActiveMap() {
+    const out = new Map();
+    for (const [key, entry] of workingEntries.entries()) {
+      out.set(key, entry.ts);
+    }
+    return out;
+  }
+
+  function syncActivityFile() {
+    writeActivitySnapshot(paths.activityFile, buildActiveMap());
+  }
+
+  function hasFineEntryForWorkspace(workspaceId, workspaceListId) {
+    for (const [key, entry] of workingEntries.entries()) {
+      if (key.startsWith("ws:")) continue;
+      if (
+        (workspaceId && entry.workspaceId === workspaceId) ||
+        (workspaceListId && entry.workspaceId === workspaceListId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function clearCoarseWorkspaceEntries(workspaceId, workspaceListId) {
+    if (workspaceId) workingEntries.delete(`ws:${workspaceId}`);
+    if (workspaceListId) workingEntries.delete(`ws:${workspaceListId}`);
+  }
+
+  async function refreshHudStatusState() {
+    const live = await isHudRunningFn(paths.pidFile);
+    lastHudStatus = {
+      ...lastHudStatus,
+      running: Boolean(live?.running),
+      pid: live?.pid ?? null,
+    };
+    return lastHudStatus;
+  }
+
+  async function refreshStatusBar(runningOverride = null) {
+    if (disposed || !orca?.host?.call) return;
+    try {
+      const running =
+        runningOverride !== null
+          ? Boolean(runningOverride)
+          : Boolean((await refreshHudStatusState()).running);
+      const activeCount = workingEntries.size;
+      let text = "NaiWa (关)";
+      let tone = "neutral";
+      let tooltip = "点击打开 NaiWa Pet 悬浮桌宠";
+
+      if (running && activeCount > 0) {
+        text = `NaiWa · ${activeCount}`;
+        tone = "accent";
+        tooltip = `NaiWa Pet 打工中（${activeCount} 个任务运行中），点击隐藏悬浮桌宠`;
+      } else if (running) {
+        text = "NaiWa";
+        tone = "success";
+        tooltip = "NaiWa Pet 运行中，点击隐藏悬浮桌宠";
+      }
+
+      await orca.host.call("statusBar.update", {
+        id: "pet-toggle",
+        text,
+        tone,
+        tooltip,
+      });
+    } catch {
+      // Status bar may not be available in headless/test hosts
+    }
+  }
+
+  function postPanelEvent(eventName, payload) {
+    try {
+      orca?.panels?.post?.(eventName, payload);
+    } catch {
+      // Ignore panel post errors when no panels are open
+    }
+  }
+
+  async function fetchQuotaPayload({ forceRefresh = false, preview = false } = {}) {
+    const snapshot = await provider.getQuota({ forceRefresh, preview });
+    if (!preview && snapshot.status === "ok" && !snapshot.cached) {
+      historyStore.recordSnapshot(snapshot);
+    }
+    const history = preview
+      ? getDemoHistory()
+      : historyStore.getTrendSummary(snapshot.quotas);
+    const enriched = {
+      ...snapshot,
+      history,
+    };
+    lastSnapshot = enriched;
+    postPanelEvent("quota.updated", enriched);
+    return enriched;
+  }
+
+  async function runStartHud({ persistDesired = true } = {}) {
+    syncActivityFile();
+    const res = await startHudFn({
+      persistDesired,
+      ...getEnvBaseOptions(env),
+      baseDir,
+      platform,
+    });
+    lastHudStatus = res;
+    await refreshStatusBar(res.running);
+    postPanelEvent("hud.changed", res);
+    return res;
+  }
+
+  async function runStopHud({ persistDesired = true } = {}) {
+    const res = await stopHudFn({
+      persistDesired,
+      ...getEnvBaseOptions(env),
+      baseDir,
+      platform,
+    });
+    lastHudStatus = res;
+    await refreshStatusBar(res.running);
+    postPanelEvent("hud.changed", res);
+    return res;
+  }
+
+  async function toggleHud() {
+    const current = await isHudRunningFn(paths.pidFile);
+    if (current.running) {
+      return runStopHud({ persistDesired: true });
+    }
+    return runStartHud({ persistDesired: true });
+  }
+
+  async function seedWorkingAgents() {
+    if (disposed || !orca?.host?.call) return;
+    try {
+      if (orca.host.has?.("workspace.list") !== false) {
+        const wsRes = await orca.host.call("workspace.list", { includeStatus: true });
+        const workspaces = Array.isArray(wsRes?.workspaces) ? wsRes.workspaces : [];
+        for (const ws of workspaces) {
+          if (!ws?.id) continue;
+          const wsKey = `ws:${ws.id}`;
+          if (ws.status?.state === "working") {
+            if (!hasFineEntryForWorkspace(ws.id, null)) {
+              workingEntries.set(wsKey, { ts: Date.now(), workspaceId: ws.id });
+            }
+          } else {
+            workingEntries.delete(wsKey);
+          }
+        }
+      }
+    } catch {
+      // Ignore if workspace.list is unavailable
+    }
+
+    try {
+      if (orca.host.has?.("agents.list") !== false) {
+        const agRes = await orca.host.call("agents.list");
+        const agents = Array.isArray(agRes?.agents) ? agRes.agents : [];
+        const ctx =
+          orca.host.has?.("workspace.readContext") !== false
+            ? await orca.host.call("workspace.readContext").catch(() => null)
+            : null;
+        const focusedWsId = ctx?.workspaceId || null;
+
+        for (const agent of agents) {
+          const key = agent?.terminalId || agent?.sessionId;
+          if (!key) continue;
+          if (agent.state === "working") {
+            if (focusedWsId) clearCoarseWorkspaceEntries(focusedWsId, null);
+            workingEntries.set(key, { ts: Date.now(), workspaceId: focusedWsId });
+          } else {
+            workingEntries.delete(key);
+          }
+        }
+      }
+    } catch {
+      // Ignore if agents.list is unavailable
+    }
+
+    syncActivityFile();
+    await refreshStatusBar();
+  }
+
+  // Register commands synchronously so Orca immediately binds them
+  if (orca?.commands?.register) {
+    disposables.push(
+      orca.commands.register("toggleHud", async () => {
+        const res = await toggleHud();
+        if (res.error) return `切换悬浮桌宠失败: ${res.error}`;
+        return res.running ? `NaiWa Pet 悬浮桌宠已启动 (PID: ${res.pid})` : "NaiWa Pet 悬浮桌宠已关闭";
+      }),
+    );
+    disposables.push(
+      orca.commands.register("openHud", async () => {
+        const res = await runStartHud({ persistDesired: true });
+        if (res.error) return `打开悬浮桌宠失败: ${res.error}`;
+        return `NaiWa Pet 悬浮桌宠已打开 (PID: ${res.pid})`;
+      }),
+    );
+    disposables.push(
+      orca.commands.register("closeHud", async () => {
+        const res = await runStopHud({ persistDesired: true });
+        if (res.error) return `关闭悬浮桌宠失败: ${res.error}`;
+        return "NaiWa Pet 悬浮桌宠已关闭";
+      }),
+    );
+    disposables.push(
+      orca.commands.register("refreshQuota", async () => {
+        const snap = await fetchQuotaPayload({ forceRefresh: true, preview: false });
+        return formatQuotaSummaryText(snap);
+      }),
+    );
+  }
+
+  // Register panel RPC handlers synchronously
+  if (orca?.panels?.handle) {
+    disposables.push(
+      orca.panels.handle("quota.get", async (input) => {
+        const forceRefresh = Boolean(input?.forceRefresh);
+        const preview = Boolean(input?.preview);
+        const [snapshot, hud] = await Promise.all([
+          fetchQuotaPayload({ forceRefresh, preview }),
+          refreshHudStatusState(),
+        ]);
+        return { snapshot, hud };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("hud.status", async () => {
+        const hud = await refreshHudStatusState();
+        return { hud, activeRuns: workingEntries.size };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("hud.toggle", async () => {
+        const hud = await toggleHud();
+        return { hud, activeRuns: workingEntries.size };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("hud.open", async () => {
+        const hud = await runStartHud({ persistDesired: true });
+        return { hud, activeRuns: workingEntries.size };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("hud.close", async () => {
+        const hud = await runStopHud({ persistDesired: true });
+        return { hud, activeRuns: workingEntries.size };
+      }),
+    );
+  }
+
+  // Subscribe to native Orca agent & workspace events
+  if (orca?.events?.on) {
+    disposables.push(
+      orca.events.on("agent.status.changed", (ev) => {
+        if (disposed || !ev) return;
+        const workspaceId = ev.workspaceId || ev.workspaceListId || null;
+        const key =
+          ev.paneKey ||
+          ev.terminalId ||
+          ev.sessionId ||
+          (workspaceId ? `ws:${workspaceId}` : null);
+        if (!key) return;
+
+        if (!key.startsWith("ws:")) {
+          clearCoarseWorkspaceEntries(ev.workspaceId || null, ev.workspaceListId || null);
+        }
+
+        if (ev.state === "working") {
+          workingEntries.set(key, { ts: Date.now(), workspaceId });
+        } else {
+          workingEntries.delete(key);
+        }
+
+        syncActivityFile();
+        void refreshStatusBar();
+      }),
+    );
+
+    disposables.push(
+      orca.events.on("workspace.changed", () => {
+        if (disposed) return;
+        void seedWorkingAgents();
+      }),
+    );
+  }
+
+  // Keep long-running task timestamps fresh & sync status bar if HUD exited externally
+  heartbeatTimer = setInterval(() => {
+    if (disposed) return;
+    if (workingEntries.size > 0) {
+      const now = Date.now();
+      for (const entry of workingEntries.values()) {
+        entry.ts = now;
+      }
+      syncActivityFile();
+    }
+    void refreshHudStatusState().then((hud) => {
+      void refreshStatusBar(hud.running);
+    });
+  }, 30_000);
+  heartbeatTimer.unref?.();
+
+  async function initAsync() {
+    await seedWorkingAgents();
+
+    let autoLaunch = true;
+    try {
+      const val = await orca?.settings?.get?.("autoLaunchHud");
+      if (val === false) autoLaunch = false;
+    } catch {
+      autoLaunch = true;
+    }
+
+    if (
+      autoLaunch &&
+      env.NAIWA_NO_AUTO_START !== "1" &&
+      readDesiredHudOpen(paths.stateFile)
+    ) {
+      try {
+        const res = await runStartHud({ persistDesired: false });
+        if (res.error) {
+          logInfo(`Auto-restore HUD failed: ${res.error}`);
+        }
+      } catch (err) {
+        logInfo(`Auto-restore HUD error: ${err?.message || String(err)}`);
+      }
+    } else {
+      await refreshStatusBar();
+    }
+  }
+
+  void initAsync();
+
+  const runtime = {
+    async cleanup() {
+      if (disposed) return;
+      disposed = true;
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      for (const d of disposables.splice(0)) {
+        try {
+          d?.dispose?.();
+        } catch {
+          // Ignore dispose failure
+        }
+      }
+      workingEntries.clear();
+      syncActivityFile();
+      try {
+        await stopHudFn({
+          persistDesired: false,
+          ...getEnvBaseOptions(env),
+          baseDir,
+          platform,
+        });
+      } catch {
+        // Ignore stop failure during deactivate
+      }
+    },
+    getWorkingCount: () => workingEntries.size,
+    getLastSnapshot: () => lastSnapshot,
+    getPaths: () => paths,
+  };
+
+  activeRuntime = runtime;
+  return runtime;
+}
+
+export async function deactivate() {
+  const current = activeRuntime;
+  activeRuntime = null;
+  if (current) {
+    await current.cleanup();
+  }
+}
+
+export { getDemoSnapshot };

@@ -15,13 +15,13 @@ public sealed class HudConfig
     public string StateFilePath { get; set; } = "";
     public double RefreshSec { get; set; } = 300;
     public double WorkingRefreshSec { get; set; } = 30;
-    public string TargetBundleId { get; set; } = "com.google.antigravity";
-    public string TargetProcessName { get; set; } = "Antigravity";
+    public string TargetBundleId { get; set; } = "com.stablyai.orca";
+    public string TargetProcessName { get; set; } = "Orca";
 
     public static HudConfig Parse(string[] args)
     {
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var defaultDataDir = Path.Combine(userProfile, ".gemini", "antigravity", "plugin_data", "long-tigravity");
+        var defaultDataDir = Path.Combine(userProfile, ".orca", "plugin-data", "naiwa-pet");
 
         var cfg = new HudConfig
         {

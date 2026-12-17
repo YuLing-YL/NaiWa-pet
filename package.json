@@ -1,12 +1,12 @@
 {
-  "name": "long-tigravity-workspace",
-  "version": "1.1.0",
+  "name": "naiwa-pet-workspace",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Long-tigravity — Transparent animated desktop pet & real-time quota monitor plugin for Google Antigravity.",
+  "description": "NaiWa Pet — Transparent animated desktop pet & quota monitor plugin for Orca.",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test test/long-tigravity.test.mjs"
+    "test": "node --test test/naiwa-pet.test.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",

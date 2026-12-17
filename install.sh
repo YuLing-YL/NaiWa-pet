@@ -2,20 +2,38 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PLUGIN_SRC="$REPO_DIR/long-tigravity"
-PLUGIN_DEST_DIR="$HOME/.gemini/config/plugins"
-PLUGIN_LINK="$PLUGIN_DEST_DIR/long-tigravity"
+PLUGIN_SRC="$REPO_DIR/naiwa-pet"
+MODE="install"
+APPROVE_FP=""
 
-echo "=== Long-tigravity Installer ==="
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dev)
+      MODE="dev"
+      shift
+      ;;
+    --approve)
+      APPROVE_FP="${2:-}"
+      shift 2
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      echo "Usage: ./install.sh [--dev] [--approve <fingerprint>]" >&2
+      exit 1
+      ;;
+  esac
+done
+
+echo "=== NaiWa Pet for Orca Installer ==="
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "Error: Long-tigravity floating desktop pet currently requires macOS (Cocoa + WebKit)." >&2
+  echo "Error: macOS installer requires macOS (Cocoa + WebKit)." >&2
   exit 1
 fi
 
-for cmd in node npm swiftc; do
+for cmd in node npm swiftc orca; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "Error: '$cmd' is required. Install Node.js 20+ and Xcode Command Line Tools first." >&2
+    echo "Error: '$cmd' is required. Install Node.js 20+, Xcode Command Line Tools, and Orca CLI first." >&2
     exit 1
   fi
 done
@@ -24,29 +42,32 @@ echo "[1/4] Installing npm dependencies..."
 cd "$REPO_DIR"
 npm install --no-audit --no-fund
 
-echo "[2/4] Building Long-tigravity plugin bundle & native macOS HUD..."
+echo "[2/4] Building NaiWa Pet Orca plugin & native macOS HUD..."
 npm run build
 
-echo "[3/4] Running unit & smoke tests..."
+echo "[3/4] Running unit tests..."
 npm test
 
-echo "[4/4] Linking plugin into Antigravity ($PLUGIN_LINK)..."
-mkdir -p "$PLUGIN_DEST_DIR"
-if [[ -L "$HOME/.gemini/config/plugins/quota-monitor" ]]; then
-  echo "Removing legacy 'quota-monitor' symlink..."
-  rm -f "$HOME/.gemini/config/plugins/quota-monitor"
-fi
-rm -rf "$PLUGIN_LINK"
-ln -s "$PLUGIN_SRC" "$PLUGIN_LINK"
+echo "[4/4] Validating and loading plugin into Orca..."
+orca plugin validate "$PLUGIN_SRC" --json
 
-if command -v agy >/dev/null 2>&1; then
-  echo "Validating plugin schema with 'agy plugin validate --strict'..."
-  agy plugin validate --strict "$PLUGIN_LINK"
+if [[ "$MODE" == "dev" ]]; then
+  if [[ -n "$APPROVE_FP" ]]; then
+    orca plugin dev load "$PLUGIN_SRC" --approve "$APPROVE_FP" --json
+  else
+    orca plugin dev load "$PLUGIN_SRC" --json
+  fi
+else
+  if [[ -n "$APPROVE_FP" ]]; then
+    orca plugin install "$PLUGIN_SRC" --approve "$APPROVE_FP" --json
+  else
+    orca plugin install "$PLUGIN_SRC" --json
+  fi
 fi
 
 echo ""
-echo "Installed Long-tigravity successfully!"
-echo "Next steps inside Antigravity:"
-echo "  1. Run '/quota-hud' to launch the floating desktop pet HUD."
-echo "  2. Run '/check-quota' to open the side panel with usage trend & ETA."
+echo "NaiWa Pet is loaded in Orca!"
+echo "Next steps inside Orca:"
+echo "  1. Click 'NaiWa' in the bottom status bar (or run 'NaiWa Pet: Toggle Floating Pet') to open the floating pet."
+echo "  2. Open the NaiWa Pet right-sidebar panel to view quota trends and controls."
 echo "  3. Right-click (or Control-click) the pet anytime for size, pin, pause, and alert settings."

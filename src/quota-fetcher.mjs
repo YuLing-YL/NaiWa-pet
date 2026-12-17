@@ -7,9 +7,10 @@ function resolveHistoryFile(env = process.env) {
   if (env.QUOTA_HISTORY_FILE) {
     return path.resolve(env.QUOTA_HISTORY_FILE);
   }
-  const pluginDataDir = env.PLUGIN_DATA
-    ? path.resolve(env.PLUGIN_DATA)
-    : path.resolve(env.USERPROFILE || env.HOME || os.homedir(), ".gemini", "antigravity", "plugin_data", "long-tigravity");
+  const pluginDataDir =
+    env.NAIWA_DATA_DIR || env.PLUGIN_DATA
+      ? path.resolve(env.NAIWA_DATA_DIR || env.PLUGIN_DATA)
+      : path.resolve(env.USERPROFILE || env.HOME || os.homedir(), ".orca", "plugin-data", "naiwa-pet");
   return path.resolve(pluginDataDir, "history.json");
 }
 
@@ -29,6 +30,6 @@ runFetch()
     process.exit(0);
   })
   .catch((err) => {
-    console.error("[long-tigravity] Fetch failed:", err);
+    console.error("[naiwa-pet] Fetch failed:", err);
     process.exit(1);
   });

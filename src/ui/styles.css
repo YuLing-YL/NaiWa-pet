@@ -11,36 +11,37 @@
   --qm-padding: 16px;
 
   /* 宿主主题变量 + 亮色兜底 */
-  --qm-bg: var(--color-background-primary, #ffffff);
-  --qm-surface: var(--color-background-secondary, #f6f8fa);
-  --qm-surface-elevated: var(--color-background-tertiary, #eef2f6);
-  --qm-text: var(--color-text-primary, #17191c);
-  --qm-text-muted: var(--color-text-secondary, #5c6470);
-  --qm-text-subtle: var(--color-text-tertiary, #808895);
-  --qm-border: var(--color-border-primary, rgba(128, 136, 149, 0.24));
-  --qm-border-soft: var(--color-border-secondary, rgba(128, 136, 149, 0.14));
-  --qm-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  --qm-bg: var(--orca-background, #ffffff);
+  --qm-surface: var(--orca-card, #f6f8fa);
+  --qm-surface-elevated: var(--orca-secondary, #eef2f6);
+  --qm-text: var(--orca-foreground, #17191c);
+  --qm-text-muted: var(--orca-muted-foreground, #5c6470);
+  --qm-text-subtle: var(--orca-muted-foreground, #808895);
+  --qm-border: var(--orca-border, rgba(128, 136, 149, 0.24));
+  --qm-border-soft: var(--orca-border, rgba(128, 136, 149, 0.14));
+  --qm-font: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
 
   /* 状态色 */
   --qm-ok: var(--color-text-success, #16a34a);
   --qm-ok-bg: var(--color-background-success, rgba(22, 163, 74, 0.12));
   --qm-warn: var(--color-text-warning, #d97706);
   --qm-warn-bg: var(--color-background-warning, rgba(217, 119, 6, 0.14));
-  --qm-danger: var(--color-text-danger, #dc2626);
+  --qm-danger: var(--orca-destructive, #dc2626);
   --qm-danger-bg: var(--color-background-danger, rgba(220, 38, 38, 0.14));
-  --qm-info: var(--color-text-info, #2563eb);
-  --qm-info-bg: var(--color-background-info, rgba(37, 99, 235, 0.12));
+  --qm-info: var(--orca-primary, #2563eb);
+  --qm-info-bg: var(--orca-accent, rgba(37, 99, 235, 0.12));
 }
 
+:root.dark,
 :root[data-theme="dark"] {
-  --qm-bg: var(--color-background-primary, #121417);
-  --qm-surface: var(--color-background-secondary, #1a1d23);
-  --qm-surface-elevated: var(--color-background-tertiary, #232832);
-  --qm-text: var(--color-text-primary, #f1f5f9);
-  --qm-text-muted: var(--color-text-secondary, #9aa4b2);
-  --qm-text-subtle: var(--color-text-tertiary, #6b7280);
-  --qm-border: var(--color-border-primary, rgba(255, 255, 255, 0.14));
-  --qm-border-soft: var(--color-border-secondary, rgba(255, 255, 255, 0.08));
+  --qm-bg: var(--orca-background, #121417);
+  --qm-surface: var(--orca-card, #1a1d23);
+  --qm-surface-elevated: var(--orca-secondary, #232832);
+  --qm-text: var(--orca-foreground, #f1f5f9);
+  --qm-text-muted: var(--orca-muted-foreground, #9aa4b2);
+  --qm-text-subtle: var(--orca-muted-foreground, #6b7280);
+  --qm-border: var(--orca-border, rgba(255, 255, 255, 0.14));
+  --qm-border-soft: var(--orca-border, rgba(255, 255, 255, 0.08));
 }
 
 * {

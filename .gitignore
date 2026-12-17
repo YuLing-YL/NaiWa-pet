@@ -1,5 +1,6 @@
 node_modules/
-long-tigravity/dist/
+naiwa-pet/dist/
+naiwa-pet/.orca/
 src/hud/win/bin/
 src/hud/win/obj/
 publish/

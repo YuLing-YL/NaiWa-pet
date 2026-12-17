@@ -10,11 +10,11 @@ struct HudConfig {
   var stateFilePath: String = ""
   var refreshSec: TimeInterval = 300
   var workingRefreshSec: TimeInterval = 30
-  var targetBundleId: String = "com.google.antigravity"
+  var targetBundleId: String = "com.stablyai.orca"
 
   static func parse(args: [String]) -> HudConfig {
     var cfg = HudConfig()
-    let defaultDataDir = "\(NSHomeDirectory())/.gemini/antigravity/plugin_data/long-tigravity"
+    let defaultDataDir = "\(NSHomeDirectory())/.orca/plugin-data/naiwa-pet"
     cfg.activityFilePath = "\(defaultDataDir)/activity.json"
     cfg.stateFilePath = "\(defaultDataDir)/hud-state.json"
 
@@ -100,6 +100,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
   private var lastQuotaStatus: String = "init"
   private var lastQuotaSummary: String = "暂无"
   private var screenObserver: NSObjectProtocol?
+  private var terminateObserver: NSObjectProtocol?
 
   private var isFetching = false
   private var isPollingActivity = false
@@ -129,18 +130,18 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
   init(config: HudConfig) {
     self.config = config
     let defaults = UserDefaults.standard
-    let savedScale = defaults.object(forKey: "LongTigravityHudScale") != nil
-      ? defaults.double(forKey: "LongTigravityHudScale")
+    let savedScale = defaults.object(forKey: "NaiWaPetHudScale") != nil
+      ? defaults.double(forKey: "NaiWaPetHudScale")
       : 1.0
     if [0.8, 1.0, 1.25].contains(savedScale) {
       self.hudScale = savedScale
     }
-    self.isPaused = defaults.bool(forKey: "LongTigravityHudPaused")
-    if defaults.object(forKey: "LongTigravityHudAlerts") != nil {
-      self.notificationsEnabled = defaults.bool(forKey: "LongTigravityHudAlerts")
+    self.isPaused = defaults.bool(forKey: "NaiWaPetHudPaused")
+    if defaults.object(forKey: "NaiWaPetHudAlerts") != nil {
+      self.notificationsEnabled = defaults.bool(forKey: "NaiWaPetHudAlerts")
     }
-    let savedThreshold = defaults.object(forKey: "LongTigravityLowThreshold") != nil
-      ? defaults.integer(forKey: "LongTigravityLowThreshold")
+    let savedThreshold = defaults.object(forKey: "NaiWaPetLowThreshold") != nil
+      ? defaults.integer(forKey: "NaiWaPetLowThreshold")
       : 15
     if [10, 15, 20].contains(savedThreshold) {
       self.lowThreshold = savedThreshold
@@ -201,6 +202,10 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
       NotificationCenter.default.removeObserver(observer)
       screenObserver = nil
     }
+    if let observer = terminateObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+      terminateObserver = nil
+    }
     refreshTimer?.invalidate()
     activityTimer?.invalidate()
     doneRevertTimer?.invalidate()
@@ -251,14 +256,10 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     let defaults = UserDefaults.standard
     let rawOriginX: CGFloat
     let rawOriginY: CGFloat
-    if defaults.object(forKey: "LongTigravityOriginX") != nil,
-       defaults.object(forKey: "LongTigravityOriginY") != nil {
-      rawOriginX = CGFloat(defaults.double(forKey: "LongTigravityOriginX"))
-      rawOriginY = CGFloat(defaults.double(forKey: "LongTigravityOriginY"))
-    } else if defaults.object(forKey: "QuotaHudOriginX") != nil,
-              defaults.object(forKey: "QuotaHudOriginY") != nil {
-      rawOriginX = CGFloat(defaults.double(forKey: "QuotaHudOriginX"))
-      rawOriginY = CGFloat(defaults.double(forKey: "QuotaHudOriginY"))
+    if defaults.object(forKey: "NaiWaPetOriginX") != nil,
+       defaults.object(forKey: "NaiWaPetOriginY") != nil {
+      rawOriginX = CGFloat(defaults.double(forKey: "NaiWaPetOriginX"))
+      rawOriginY = CGFloat(defaults.double(forKey: "NaiWaPetOriginY"))
     } else {
       rawOriginX = screenFrame.maxX - initialWidth - 20
       rawOriginY = screenFrame.maxY - initialHeight - 56
@@ -357,8 +358,8 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         self.isDragging = false
         if wasDragging {
           let origin = self.panel.frame.origin
-          UserDefaults.standard.set(Double(origin.x), forKey: "LongTigravityOriginX")
-          UserDefaults.standard.set(Double(origin.y), forKey: "LongTigravityOriginY")
+          UserDefaults.standard.set(Double(origin.x), forKey: "NaiWaPetOriginX")
+          UserDefaults.standard.set(Double(origin.y), forKey: "NaiWaPetOriginY")
           self.pushDragState(dragging: false)
           return nil
         }
@@ -381,7 +382,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
   }
 
   private func showContextMenu(with event: NSEvent) {
-    let menu = NSMenu(title: "Long-tigravity")
+    let menu = NSMenu(title: "NaiWa Pet")
     menu.autoenablesItems = false
 
     let refreshItem = NSMenuItem(
@@ -472,7 +473,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     default: nextScale = 1.0
     }
     hudScale = nextScale
-    UserDefaults.standard.set(nextScale, forKey: "LongTigravityHudScale")
+    UserDefaults.standard.set(nextScale, forKey: "NaiWaPetHudScale")
     pushHudScale()
   }
 
@@ -484,27 +485,27 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
   @objc private func menuTogglePaused() {
     isPaused.toggle()
-    UserDefaults.standard.set(isPaused, forKey: "LongTigravityHudPaused")
+    UserDefaults.standard.set(isPaused, forKey: "NaiWaPetHudPaused")
     pushHudPaused()
   }
 
   @objc private func menuToggleAlerts() {
     notificationsEnabled.toggle()
-    UserDefaults.standard.set(notificationsEnabled, forKey: "LongTigravityHudAlerts")
+    UserDefaults.standard.set(notificationsEnabled, forKey: "NaiWaPetHudAlerts")
   }
 
   @objc private func menuSelectLowThreshold(_ sender: NSMenuItem) {
     let val = sender.tag
     guard [10, 15, 20].contains(val) else { return }
     lowThreshold = val
-    UserDefaults.standard.set(val, forKey: "LongTigravityLowThreshold")
+    UserDefaults.standard.set(val, forKey: "NaiWaPetLowThreshold")
     pushLowThreshold()
   }
 
   @objc private func menuCopyDiagnostics() {
     let iso = lastFetchDate.map { ISO8601DateFormatter().string(from: $0) } ?? "none"
     let report = [
-      "Long-tigravity Diagnostics (macOS)",
+      "NaiWa Pet Diagnostics (macOS)",
       "PID: \(ProcessInfo.processInfo.processIdentifier)",
       "Scale: \(String(format: "%.2f", hudScale))",
       "LowThreshold: \(lowThreshold)%",
@@ -520,7 +521,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     let pb = NSPasteboard.general
     pb.clearContents()
     pb.setString(report, forType: .string)
-    HudController.postSystemNotification(title: "Long-tigravity 诊断信息", message: "已复制脱敏诊断信息到剪贴板。")
+    HudController.postSystemNotification(title: "NaiWa Pet 诊断信息", message: "已复制脱敏诊断信息到剪贴板。")
   }
 
   @objc private func menuToggleDemoWork() {
@@ -641,6 +642,21 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
       let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
       Task { @MainActor [weak self] in
         self?.handleAppActivated(app)
+      }
+    }
+
+    let targetId = config.targetBundleId
+    terminateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didTerminateApplicationNotification,
+      object: nil,
+      queue: .main
+    ) { note in
+      let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+      guard app?.bundleIdentifier == targetId else { return }
+      if NSRunningApplication.runningApplications(withBundleIdentifier: targetId).isEmpty {
+        Task { @MainActor in
+          NSApp.terminate(nil)
+        }
       }
     }
   }
@@ -819,7 +835,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
            (prevPct <= threshold && pct >= 90.0) || (pct - prevPct >= 50.0 && pct >= 80.0) {
           let label = win.isEmpty ? group : "\(group) \(win)"
           HudController.postSystemNotification(
-            title: "Long-tigravity 额度已恢复",
+            title: "NaiWa Pet 额度已恢复",
             message: "\(label) 额度已重置恢复至 \(pctText)，小宠满血复活！"
           )
         }
@@ -828,7 +844,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
           if !alertedLowBuckets.contains(alertKey) {
             alertedLowBuckets.insert(alertKey)
             let body = "\(group) \(win) 仅剩 \(pctText)，请留意额度消耗。"
-            HudController.postSystemNotification(title: "Long-tigravity 额度预警", message: body)
+            HudController.postSystemNotification(title: "NaiWa Pet 额度预警", message: body)
           }
         } else if pct > threshold + 5.0 {
           alertedLowBuckets = alertedLowBuckets.filter { !$0.hasPrefix("\(id)|") }
@@ -890,12 +906,14 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     let envLsAddress = env["ANTIGRAVITY_LS_ADDRESS"] ?? ""
     let envCsrfToken = env["ANTIGRAVITY_CSRF_TOKEN"] ?? ""
     let activityFile = config.activityFilePath
+    let targetBundleId = config.targetBundleId
 
     DispatchQueue.global(qos: .utility).async { [weak self] in
       let count = HudController.checkActiveTaskCount(
         envLsAddress: envLsAddress,
         envCsrfToken: envCsrfToken,
-        activityFilePath: activityFile
+        activityFilePath: activityFile,
+        targetBundleId: targetBundleId
       )
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
@@ -908,9 +926,13 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
   nonisolated private static func checkActiveTaskCount(
     envLsAddress: String,
     envCsrfToken: String,
-    activityFilePath: String
+    activityFilePath: String,
+    targetBundleId: String
   ) -> Int {
     let fileState = readActivityFileState(activityFilePath)
+    if targetBundleId == "com.stablyai.orca" {
+      return fileState.activeCount
+    }
     let lsAddress = !fileState.lsAddress.isEmpty ? fileState.lsAddress : envLsAddress
     let csrfToken = !fileState.csrfToken.isEmpty ? fileState.csrfToken : envCsrfToken
 
@@ -1028,9 +1050,23 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
   }
 
+  nonisolated private static func resolveNodeExecutable(_ preferredPath: String) -> String {
+    let fm = FileManager.default
+    if !preferredPath.isEmpty, fm.isExecutableFile(atPath: preferredPath) {
+      return preferredPath
+    }
+    for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] {
+      if fm.isExecutableFile(atPath: candidate) {
+        return candidate
+      }
+    }
+    return preferredPath
+  }
+
   nonisolated private static func runFetchProcess(nodePath: String, fetcherPath: String, homeDir: String) -> String? {
+    let resolvedNode = resolveNodeExecutable(nodePath)
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: nodePath)
+    process.executableURL = URL(fileURLWithPath: resolvedNode)
     process.arguments = [fetcherPath, "--fetch-quota"]
 
     var env = ProcessInfo.processInfo.environment

@@ -1,0 +1,84 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "naiwa-pet",
+  "name": "NaiWa Pet",
+  "version": "0.1.0",
+  "description": "Animated transparent desktop pet floating over Orca with live quota rings, right-click controls, status bar toggle, and usage trends.",
+  "author": {
+    "name": "YuLing-YL"
+  },
+  "repository": "https://github.com/YuLing-YL/NaiWa-pet",
+  "homepage": "https://github.com/YuLing-YL/NaiWa-pet",
+  "license": "MIT",
+  "icon": "assets/logo.png",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
+  "capabilities": [
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "quota",
+        "title": "NaiWa Pet",
+        "icon": "gauge",
+        "entry": "dist/panel.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "toggleHud",
+        "title": "NaiWa Pet: Toggle Floating Pet"
+      },
+      {
+        "id": "openHud",
+        "title": "NaiWa Pet: Open Floating Pet"
+      },
+      {
+        "id": "closeHud",
+        "title": "NaiWa Pet: Close Floating Pet"
+      },
+      {
+        "id": "refreshQuota",
+        "title": "NaiWa Pet: Refresh Quota"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "pet-toggle",
+        "text": "NaiWa",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "点击切换 NaiWa Pet 悬浮桌宠",
+        "alignment": "right",
+        "command": "toggleHud"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "autoLaunchHud",
+        "title": "启动 Orca 时自动恢复悬浮桌宠",
+        "description": "上次退出 Orca 时若桌宠处于打开状态，下次启动自动恢复显示。",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  }
+}

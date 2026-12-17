@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
-const distDir = path.join(rootDir, "long-tigravity", "dist");
+const distDir = path.join(rootDir, "naiwa-pet", "dist");
 const petDir = path.join(rootDir, "src", "hud", "pet");
 
 const PET_SPRITE_KEYS = [
@@ -153,18 +153,20 @@ async function loadPetSpritesDataUris() {
 async function main() {
   await fs.mkdir(distDir, { recursive: true });
 
-  // 1. Bundle the MCP stdio server, lightweight quota fetcher, and non-blocking lifecycle activity hook
-  const serverOut = path.join(distDir, "server.cjs");
+  // 1. Bundle the Orca plugin worker (ESM) and lightweight quota fetcher (CJS)
+  const workerOut = path.join(distDir, "worker.mjs");
   const fetcherOut = path.join(distDir, "quota-fetcher.cjs");
-  const hookOut = path.join(distDir, "activity-hook.cjs");
   await Promise.all([
     build({
-      entryPoints: [path.join(rootDir, "src", "server.mjs")],
+      entryPoints: [path.join(rootDir, "src", "orca-worker.mjs")],
       bundle: true,
       platform: "node",
-      format: "cjs",
+      format: "esm",
       target: "node20",
-      outfile: serverOut,
+      banner: {
+        js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
+      },
+      outfile: workerOut,
       sourcemap: false,
       logLevel: "warning",
     }),
@@ -178,27 +180,17 @@ async function main() {
       sourcemap: false,
       logLevel: "warning",
     }),
-    build({
-      entryPoints: [path.join(rootDir, "src", "activity-hook.mjs")],
-      bundle: true,
-      platform: "node",
-      format: "cjs",
-      target: "node20",
-      outfile: hookOut,
-      sourcemap: false,
-      logLevel: "warning",
-    }),
   ]);
 
   // 1.5 Load pet sprites & sync working Nailong logo into plugin assets
-  const assetsDir = path.join(rootDir, "long-tigravity", "assets");
+  const assetsDir = path.join(rootDir, "naiwa-pet", "assets");
   await fs.mkdir(assetsDir, { recursive: true });
   await fs.copyFile(path.join(petDir, "work_type_1.png"), path.join(assetsDir, "logo.png"));
   const spritePayload = await loadPetSpritesDataUris();
 
-  // 2. Bundle the MCP App browser UI into a single CSP-safe HTML file
+  // 2. Bundle the Orca sidebar panel UI into a single CSP-safe HTML file
   const uiBuild = await build({
-    entryPoints: [path.join(rootDir, "src", "ui", "app.js")],
+    entryPoints: [path.join(rootDir, "src", "ui", "panel.js")],
     bundle: true,
     platform: "browser",
     format: "iife",
@@ -221,7 +213,7 @@ async function main() {
     .replace("__INLINE_LOGO_DATA_URI__", () => logoDataUri)
     .replace("/*__INLINE_JS__*/", () => bundledJs);
 
-  const htmlOut = path.join(distDir, "app.html");
+  const htmlOut = path.join(distDir, "panel.html");
   await fs.writeFile(htmlOut, finalHtml, "utf8");
 
   // 3. Build self-contained transparent floating HUD HTML with embedded hud-core + WebP/PNG sprites
@@ -318,7 +310,7 @@ async function main() {
         }
       } else if (fsSync.existsSync(hudExeOut)) {
         builtHudPath = hudExeOut;
-        console.log("Notice: .NET 8 SDK not found; kept existing long-tigravity/dist/quota-hud.exe.");
+        console.log("Notice: .NET 8 SDK not found; kept existing naiwa-pet/dist/quota-hud.exe.");
       } else {
         console.log(
           "Notice: .NET 8+ SDK not found. Sidebar & inline tools are ready; run install.ps1 to download prebuilt quota-hud.exe or install SDK via `winget install Microsoft.DotNet.SDK.8`.",
@@ -329,21 +321,19 @@ async function main() {
     console.log(`Notice: Native floating HUD is only built on macOS/Windows (current: ${process.platform}).`);
   }
 
-  const [serverStat, fetcherStat, hookStat, htmlStat, hudHtmlStat] = await Promise.all([
-    fs.stat(serverOut),
+  const [workerStat, fetcherStat, htmlStat, hudHtmlStat] = await Promise.all([
+    fs.stat(workerOut),
     fs.stat(fetcherOut),
-    fs.stat(hookOut),
     fs.stat(htmlOut),
     fs.stat(hudHtmlOut),
   ]);
   const maxHtmlBytes = 10 * 1024 * 1024;
   if (htmlStat.size >= maxHtmlBytes) {
-    throw new Error(`app.html exceeds 10 MiB limit (${htmlStat.size} bytes)`);
+    throw new Error(`panel.html exceeds 10 MiB limit (${htmlStat.size} bytes)`);
   }
 
-  console.log(`Built ${path.relative(rootDir, serverOut)} (${(serverStat.size / 1024).toFixed(1)} KiB)`);
+  console.log(`Built ${path.relative(rootDir, workerOut)} (${(workerStat.size / 1024).toFixed(1)} KiB)`);
   console.log(`Built ${path.relative(rootDir, fetcherOut)} (${(fetcherStat.size / 1024).toFixed(1)} KiB)`);
-  console.log(`Built ${path.relative(rootDir, hookOut)} (${(hookStat.size / 1024).toFixed(1)} KiB)`);
   console.log(`Built ${path.relative(rootDir, htmlOut)} (${(htmlStat.size / 1024).toFixed(1)} KiB)`);
   console.log(
     `Built ${path.relative(rootDir, hudHtmlOut)} (${(hudHtmlStat.size / 1024).toFixed(1)} KiB, sprites=${spritePayload.format})`,
