@@ -78,6 +78,8 @@
 
 ## [2026-12-17] 第三步：接入 CodeBuddy & 豆包（国内/国际版通用）积分型额度抓取与圆环适配
 
+- **回滚编号**：`5ff63e4`
+
 - **分支 / Worktree**：`YuLing-YL/Ant-main`
 - **变更摘要**：
   - **泛化积分型数据源（`src/credit-providers.mjs`）**：
