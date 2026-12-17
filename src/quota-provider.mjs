@@ -93,6 +93,351 @@ export function findAgyBinary(env = process.env, platform = process.platform) {
   return null;
 }
 
+export const ORCA_PROVIDER_META = {
+  antigravity: {
+    name: "Antigravity",
+    defaultColor: "#38bdf8",
+    colors: {
+      "gemini-5h": "#38bdf8",
+      "gemini-weekly": "#2563eb",
+      "3p-5h": "#fb923c",
+      "3p-weekly": "#d97706",
+      session: "#38bdf8",
+      weekly: "#2563eb",
+    },
+  },
+  codex: {
+    name: "Codex",
+    defaultColor: "#10b981",
+    colors: { session: "#10b981", weekly: "#059669", monthly: "#047857" },
+  },
+  claude: {
+    name: "Claude",
+    defaultColor: "#f97316",
+    colors: { session: "#f97316", weekly: "#ea580c", monthly: "#c2410c" },
+  },
+  copilot: {
+    name: "Copilot",
+    defaultColor: "#8b5cf6",
+    colors: { chat: "#a855f7", completions: "#7c3aed", session: "#a855f7", monthly: "#7c3aed" },
+  },
+  gemini: {
+    name: "Gemini CLI",
+    defaultColor: "#38bdf8",
+    colors: { session: "#38bdf8", weekly: "#2563eb" },
+  },
+  cursor: {
+    name: "Cursor",
+    defaultColor: "#ec4899",
+    colors: { session: "#ec4899", weekly: "#db2777" },
+  },
+  deepseek: {
+    name: "DeepSeek",
+    defaultColor: "#6366f1",
+    colors: { session: "#6366f1", weekly: "#4f46e5", monthly: "#4338ca" },
+  },
+  kimi: {
+    name: "Kimi",
+    defaultColor: "#14b8a6",
+    colors: { session: "#14b8a6", weekly: "#0d9488" },
+  },
+  minimax: {
+    name: "MiniMax",
+    defaultColor: "#f43f5e",
+    colors: { session: "#f43f5e", weekly: "#e11d48" },
+  },
+  grok: {
+    name: "Grok",
+    defaultColor: "#eab308",
+    colors: { session: "#eab308", weekly: "#ca8a04" },
+  },
+  "opencode-go": {
+    name: "OpenCode Go",
+    defaultColor: "#06b6d4",
+    colors: { session: "#06b6d4", weekly: "#0891b2", monthly: "#0e7490" },
+  },
+  zcode: {
+    name: "ZCode",
+    defaultColor: "#84cc16",
+    colors: { session: "#84cc16", weekly: "#65a30d", monthly: "#4d7c0f" },
+  },
+  muse: {
+    name: "Muse",
+    defaultColor: "#8b5cf6",
+    colors: { session: "#8b5cf6", weekly: "#7c3aed" },
+  },
+};
+
+/**
+ * Locate the `orca` CLI executable from ORCA_CLI_COMMAND, ORCA_BIN, PATH, or standard app install paths.
+ */
+export function findOrcaBinary(env = process.env, platform = process.platform) {
+  for (const key of ["ORCA_CLI_COMMAND", "ORCA_BIN"]) {
+    if (env[key] && isExecutableFile(env[key], platform)) {
+      return env[key];
+    }
+  }
+
+  const isWin = platform === "win32";
+  const pathApi = isWin ? path.win32 : path.posix;
+  const rawPath = env.PATH || env.Path || "";
+  const pathDirs = rawPath.split(isWin ? ";" : path.delimiter).filter(Boolean);
+  const homeDir = env.USERPROFILE || env.HOME || os.homedir();
+
+  const searchDirs = isWin
+    ? [
+        ...pathDirs,
+        env.LOCALAPPDATA ? pathApi.join(env.LOCALAPPDATA, "Programs", "Orca", "resources", "bin") : null,
+        env.LOCALAPPDATA ? pathApi.join(env.LOCALAPPDATA, "Orca", "bin") : null,
+        pathApi.join(homeDir, ".local", "bin"),
+      ].filter(Boolean)
+    : [
+        ...pathDirs,
+        "/Applications/Orca.app/Contents/Resources/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        pathApi.join(homeDir, ".local", "bin"),
+      ];
+
+  const fileNames = isWin ? ["orca.exe", "orca.cmd", "orca"] : ["orca"];
+  const seen = new Set();
+
+  for (const dir of searchDirs) {
+    for (const name of fileNames) {
+      const candidate = pathApi.join(dir, name);
+      const normKey = isWin ? candidate.toLowerCase() : candidate;
+      if (seen.has(normKey)) continue;
+      seen.add(normKey);
+      if (isExecutableFile(candidate, platform)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function slugifyBucketPart(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function formatWindowMinutesLabel(windowMinutes, fallbackLabel) {
+  const mins = toFiniteNumber(windowMinutes);
+  if (mins === null || mins <= 0) return fallbackLabel;
+  if (mins === 300) return "5h";
+  if (mins === 10080) return "Weekly";
+  if (mins === 43200) return "Monthly";
+  if (mins % (24 * 60) === 0) return `${mins / (24 * 60)}d`;
+  if (mins % 60 === 0) return `${mins / 60}h`;
+  return `${mins}m`;
+}
+
+function formatCompactWindowSuffix(windowLabel, windowMinutes) {
+  const text = String(windowLabel || "");
+  if (/week|周/i.test(text) || windowMinutes === 10080) return "周";
+  if (/month|月/i.test(text) || windowMinutes === 43200) return "月";
+  if (/5\s*h|five\s*hour/i.test(text) || windowMinutes === 300) return "5h";
+  return text || "额度";
+}
+
+function epochMsToIso(ms) {
+  const num = toFiniteNumber(ms);
+  if (num === null || num <= 0) return null;
+  const d = new Date(num);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function buildShortLabelForOrcaBucket(providerId, providerName, rawId, windowLabel, windowMinutes) {
+  if (providerId === "antigravity") {
+    if (rawId === "gemini-5h") return "G 5h";
+    if (rawId === "gemini-weekly") return "G 周";
+    if (rawId === "3p-5h") return "C 5h";
+    if (rawId === "3p-weekly") return "C 周";
+  }
+  if (providerId === "copilot") {
+    if (rawId === "chat") return "Copilot Chat";
+    if (rawId === "completions") return "Copilot 补全";
+  }
+  const suffix = formatCompactWindowSuffix(windowLabel, windowMinutes);
+  return `${providerName} ${suffix}`.trim();
+}
+
+function resolveOrcaBucketColor(providerId, rawId) {
+  const meta = ORCA_PROVIDER_META[providerId];
+  if (!meta) return "#38bdf8";
+  return meta.colors?.[rawId] || meta.defaultColor || "#38bdf8";
+}
+
+/**
+ * Parse `orca account list --json` output into normalized multi-provider quota snapshot.
+ */
+export function parseOrcaAccountListPayload(rawJson, nowMs = Date.now()) {
+  let root;
+  try {
+    root = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+  } catch {
+    return null;
+  }
+
+  const result = root?.result && typeof root.result === "object" ? root.result : root;
+  const rateLimits = result?.rateLimits;
+  if (!rateLimits || typeof rateLimits !== "object") {
+    return null;
+  }
+
+  const quotas = [];
+  const providers = [];
+  const activeLabels = [];
+
+  for (const [key, entry] of Object.entries(rateLimits)) {
+    if (!entry || typeof entry !== "object" || typeof entry.provider !== "string") {
+      continue;
+    }
+
+    const providerId = entry.provider.trim().toLowerCase();
+    const meta = ORCA_PROVIDER_META[providerId] || {
+      name: entry.provider.trim() || key,
+      defaultColor: "#38bdf8",
+      colors: {},
+    };
+    const providerName = meta.name;
+    const accountEmail =
+      entry.usageMetadata?.account?.email ||
+      entry.usageMetadata?.account?.id ||
+      entry.usageMetadata?.authProvenance ||
+      null;
+
+    const beforeCount = quotas.length;
+
+    if (entry.status === "ok") {
+      if (Array.isArray(entry.buckets) && entry.buckets.length > 0) {
+        for (const bucket of entry.buckets) {
+          if (!bucket || typeof bucket !== "object") continue;
+          const usedPct = toFiniteNumber(bucket.usedPercent);
+          const remainingPct = usedPct !== null ? clampPercent(100 - usedPct) : null;
+          if (remainingPct === null) continue;
+
+          const rawId = slugifyBucketPart(bucket.id || bucket.name || "bucket");
+          const winMinutes = toFiniteNumber(bucket.windowMinutes);
+          const windowLabel = formatWindowMinutesLabel(
+            winMinutes,
+            bucket.windowName || bucket.name || "额度",
+          );
+          const groupBase = bucket.group
+            ? `${providerName} · ${String(bucket.group).replace(/\s+Models?$/i, "")}`
+            : bucket.name && providerId === "copilot"
+              ? `${providerName} · ${bucket.name}`
+              : providerName;
+
+          quotas.push({
+            id: `${providerId}:${rawId}`,
+            legacyId: providerId === "antigravity" ? rawId : null,
+            provider: providerId,
+            providerName,
+            group: groupBase,
+            bucketName: bucket.name || null,
+            window: windowLabel,
+            shortLabel: buildShortLabelForOrcaBucket(
+              providerId,
+              providerName,
+              rawId,
+              windowLabel,
+              winMinutes,
+            ),
+            remainingPercent: remainingPct,
+            remainingText: null,
+            resetAt: epochMsToIso(bucket.resetsAt),
+            windowMinutes: winMinutes,
+            color: resolveOrcaBucketColor(providerId, rawId),
+            status: deriveStatusFromPercent(remainingPct),
+          });
+        }
+      } else {
+        for (const [winKey, fallbackWin] of [
+          ["session", "5h"],
+          ["weekly", "Weekly"],
+          ["monthly", "Monthly"],
+        ]) {
+          const winObj = entry[winKey];
+          if (!winObj || typeof winObj !== "object") continue;
+          const usedPct = toFiniteNumber(winObj.usedPercent);
+          if (usedPct === null) continue;
+
+          const remainingPct = clampPercent(100 - usedPct);
+          const winMinutes = toFiniteNumber(winObj.windowMinutes);
+          const windowLabel = formatWindowMinutesLabel(winMinutes, fallbackWin);
+
+          quotas.push({
+            id: `${providerId}:${winKey}`,
+            legacyId: null,
+            provider: providerId,
+            providerName,
+            group: providerName,
+            bucketName: entry.planType ? `Plan: ${entry.planType}` : null,
+            window: windowLabel,
+            shortLabel: buildShortLabelForOrcaBucket(
+              providerId,
+              providerName,
+              winKey,
+              windowLabel,
+              winMinutes,
+            ),
+            remainingPercent: remainingPct,
+            remainingText: null,
+            resetAt: epochMsToIso(winObj.resetsAt),
+            windowMinutes: winMinutes,
+            color: resolveOrcaBucketColor(providerId, winKey),
+            status: deriveStatusFromPercent(remainingPct),
+          });
+        }
+      }
+    }
+
+    const bucketCount = quotas.length - beforeCount;
+    if (bucketCount > 0) {
+      activeLabels.push(entry.planType ? `${providerName} (${entry.planType})` : providerName);
+    }
+
+    providers.push({
+      id: providerId,
+      name: providerName,
+      status: entry.status || "unavailable",
+      planType: entry.planType || null,
+      account: accountEmail,
+      error: entry.error || null,
+      bucketCount,
+    });
+  }
+
+  return {
+    status: quotas.length > 0 ? "ok" : "unavailable",
+    isDemo: false,
+    source: "orca-accounts",
+    checkedAt: new Date(nowMs).toISOString(),
+    cached: false,
+    throttled: false,
+    cacheAgeSec: 0,
+    cooldownRemainingSec: 0,
+    plan: activeLabels.length > 0 ? activeLabels.join(" · ") : null,
+    credits: null,
+    quotas,
+    providers,
+    message:
+      quotas.length > 0
+        ? null
+        : "Orca 当前尚未检测到已登录的 AI 订阅额度，请在 Orca 账号设置中绑定 Codex / Antigravity / Copilot 等账号。",
+    hints:
+      quotas.length > 0
+        ? []
+        : ["可在 Orca Settings 或命令行运行 `orca account add` / 登录对应 CLI 后点击刷新。"],
+    errorDetail: null,
+    rawExcerpt: "",
+  };
+}
+
 function clampPercent(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const clamped = Math.max(0, Math.min(100, value));
@@ -599,6 +944,7 @@ export function parseQuotaPayload(rawOutput, formatHint = "auto") {
 export function getDemoSnapshot(nowMs = Date.now()) {
   const in3h = new Date(nowMs + 3 * 3600 * 1000 + 25 * 60 * 1000).toISOString();
   const in4d = new Date(nowMs + 4 * 24 * 3600 * 1000).toISOString();
+  const in14d = new Date(nowMs + 14 * 24 * 3600 * 1000).toISOString();
 
   return {
     status: "demo",
@@ -609,55 +955,114 @@ export function getDemoSnapshot(nowMs = Date.now()) {
     throttled: false,
     cacheAgeSec: 0,
     cooldownRemainingSec: 0,
-    plan: "Google AI Pro (示例数据)",
+    plan: "Antigravity · Codex (Free) · Copilot (Free)",
     credits: {
       remaining: 42,
       used: 8,
       total: 50,
       raw: "42 / 50",
     },
+    providers: [
+      { id: "antigravity", name: "Antigravity", status: "ok", planType: null, account: null, error: null, bucketCount: 4 },
+      { id: "codex", name: "Codex", status: "ok", planType: "free", account: null, error: null, bucketCount: 1 },
+      { id: "copilot", name: "Copilot", status: "ok", planType: "Free", account: null, error: null, bucketCount: 2 },
+    ],
     quotas: [
       {
-        id: "gemini-4-neon-pro-5h",
-        group: "Gemini 4 Pro / Neon",
-        window: "5h 滚动窗口",
+        id: "antigravity:gemini-5h",
+        legacyId: "gemini-5h",
+        provider: "antigravity",
+        providerName: "Antigravity",
+        group: "Antigravity · Gemini",
+        window: "5h",
+        shortLabel: "G 5h",
         remainingPercent: 78,
         remainingText: null,
         resetAt: in3h,
+        windowMinutes: 300,
+        color: "#38bdf8",
         status: "ok",
       },
       {
-        id: "gemini-4-neon-pro-weekly",
-        group: "Gemini 4 Pro / Neon",
-        window: "Weekly 每周限额",
+        id: "antigravity:gemini-weekly",
+        legacyId: "gemini-weekly",
+        provider: "antigravity",
+        providerName: "Antigravity",
+        group: "Antigravity · Gemini",
+        window: "Weekly",
+        shortLabel: "G 周",
         remainingPercent: 64,
         remainingText: null,
         resetAt: in4d,
+        windowMinutes: 10080,
+        color: "#2563eb",
         status: "ok",
       },
       {
-        id: "gemini-4-hydrogen",
-        group: "Gemini 4 Hydrogen",
-        window: "5h 滚动窗口",
+        id: "antigravity:3p-5h",
+        legacyId: "3p-5h",
+        provider: "antigravity",
+        providerName: "Antigravity",
+        group: "Antigravity · Claude/GPT",
+        window: "5h",
+        shortLabel: "C 5h",
         remainingPercent: 95,
         remainingText: null,
         resetAt: in3h,
+        windowMinutes: 300,
+        color: "#fb923c",
         status: "ok",
       },
       {
-        id: "partner-models",
-        group: "Partner Models (Claude / GPT)",
-        window: "Weekly 每周限额",
+        id: "antigravity:3p-weekly",
+        legacyId: "3p-weekly",
+        provider: "antigravity",
+        providerName: "Antigravity",
+        group: "Antigravity · Claude/GPT",
+        window: "Weekly",
+        shortLabel: "C 周",
         remainingPercent: 22,
         remainingText: null,
         resetAt: in4d,
+        windowMinutes: 10080,
+        color: "#d97706",
         status: "warning",
+      },
+      {
+        id: "codex:session",
+        legacyId: null,
+        provider: "codex",
+        providerName: "Codex",
+        group: "Codex",
+        window: "5h",
+        shortLabel: "Codex 5h",
+        remainingPercent: 92,
+        remainingText: null,
+        resetAt: in3h,
+        windowMinutes: 300,
+        color: "#10b981",
+        status: "ok",
+      },
+      {
+        id: "copilot:chat",
+        legacyId: null,
+        provider: "copilot",
+        providerName: "Copilot",
+        group: "Copilot · Chat",
+        window: "Monthly",
+        shortLabel: "Copilot Chat",
+        remainingPercent: 86,
+        remainingText: null,
+        resetAt: in14d,
+        windowMinutes: 43200,
+        color: "#a855f7",
+        status: "ok",
       },
     ],
     message:
-      "当前为示例预览数据（Demo Preview），仅用于查看与调整插件界面样式；点击「刷新」将读取本机 `agy usage` 实时额度。",
+      "当前为多 AI 示例预览数据（Demo Preview），可在下方自定义 4 个桌面圆环要展示的额度来源；点击「刷新」将读取 Orca 已绑定账号实时额度。",
     hints: [
-      "如需查看真实额度，请先安装 Antigravity CLI (`agy`) 并完成登录。",
+      "如某项 AI 暂未显示，请先在 Orca 绑定对应账号或登录对应 CLI。",
     ],
     errorDetail: null,
     rawExcerpt: "",
@@ -703,7 +1108,12 @@ function isUnknownFlagError(combinedText) {
  */
 export function createQuotaProvider(options = {}) {
   const execFileFn = options.execFileFn || execFileAsync;
+  const hasCustomAgyFinder = typeof options.findBinaryFn === "function";
+  const hasCustomOrcaFinder = typeof options.findOrcaBinaryFn === "function";
   const findBinaryFn = options.findBinaryFn || findAgyBinary;
+  const findOrcaBinaryFn = options.findOrcaBinaryFn || findOrcaBinary;
+  const sourceMode =
+    options.sourceMode || (hasCustomAgyFinder && !hasCustomOrcaFinder ? "agy" : "auto");
   const nowFn = options.nowFn || (() => Date.now());
   const env = options.env || process.env;
 
@@ -787,9 +1197,52 @@ export function createQuotaProvider(options = {}) {
     }
   }
 
+  async function runOrcaAccountList(orcaPath) {
+    const execOptions = {
+      timeout: Math.min(timeoutMs, 12_000),
+      maxBuffer: 2 * 1024 * 1024,
+      env,
+      windowsHide: true,
+      ...(process.platform === "win32" && /\.(cmd|bat)$/i.test(orcaPath) ? { shell: true } : {}),
+    };
+    try {
+      const { stdout = "" } = await execFileFn(orcaPath, ["account", "list", "--json"], execOptions);
+      return parseOrcaAccountListPayload(String(stdout), nowFn());
+    } catch {
+      return null;
+    }
+  }
+
   async function fetchFreshSnapshot() {
+    let orcaFallbackSnapshot = null;
+    if (sourceMode === "auto" || sourceMode === "orca") {
+      const orcaPath = findOrcaBinaryFn(env);
+      if (orcaPath) {
+        const orcaSnap = await runOrcaAccountList(orcaPath);
+        if (orcaSnap && orcaSnap.quotas.length > 0) {
+          return orcaSnap;
+        }
+        if (orcaSnap) {
+          orcaFallbackSnapshot = orcaSnap;
+        }
+      }
+      if (sourceMode === "orca") {
+        return (
+          orcaFallbackSnapshot ||
+          buildErrorSnapshot({
+            status: "cli_missing",
+            message: "未检测到 `orca` CLI 或 Orca 运行时未就绪。",
+            hints: ["请先启动 Orca 应用并确保 `orca` CLI 在 PATH 中可用。"],
+          })
+        );
+      }
+    }
+
     const agyPath = findBinaryFn(env);
     if (!agyPath) {
+      if (orcaFallbackSnapshot) {
+        return orcaFallbackSnapshot;
+      }
       return buildErrorSnapshot({
         status: "cli_missing",
         message: "未检测到本机 `agy` CLI，无法直接拉取实时额度（当前 Antigravity 桌面端插件暂未提供公开的宿主额度读取 API）。",
@@ -943,7 +1396,7 @@ export function formatQuotaSummaryText(snapshot) {
         ? `[缓存 · ${snapshot.cacheAgeSec}s 前]`
         : "[实时查询]";
 
-  lines.push(`Antigravity 额度状态 ${headerTag}`);
+  lines.push(`AI 额度状态 ${headerTag}`);
   if (snapshot.plan) lines.push(`- 订阅方案: ${snapshot.plan}`);
   if (snapshot.credits && snapshot.credits.remaining !== null) {
     const creditDetail =

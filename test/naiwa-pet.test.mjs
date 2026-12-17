@@ -21,7 +21,9 @@ import {
 import {
   evaluateQuotaVisualState,
   formatGaugeTooltip,
+  mapBucketsToFourGauges,
   mergeSnapshotWithFallback,
+  SLOT_DEFAULTS,
 } from "../src/hud/hud-core.mjs";
 import activateWorker, { deactivate as deactivateWorker } from "../src/orca-worker.mjs";
 import {
@@ -29,6 +31,7 @@ import {
   findAgyBinary,
   formatQuotaSummaryText,
   getDemoSnapshot,
+  parseOrcaAccountListPayload,
   parseQuotaPayload,
 } from "../src/quota-provider.mjs";
 
@@ -57,6 +60,12 @@ test("NaiWa Pet Orca plugin manifest, built artifacts, panel, and HUD assets con
   assert.equal(manifest.contributes.panels[0].ui, "html");
   assert.equal(manifest.contributes.statusBarItems[0].id, "pet-toggle");
   assert.equal(manifest.contributes.statusBarItems[0].command, "toggleHud");
+
+  const settingKeys = manifest.contributes.settings.map((s) => s.key);
+  for (const k of ["autoLaunchHud", "ringSlot1", "ringSlot2", "ringSlot3", "ringSlot4"]) {
+    assert.ok(settingKeys.includes(k), `Missing setting ${k}`);
+  }
+  assert.ok(fs.existsSync(path.join(rootDir, "SHARED_CHANGELOG.md")), "SHARED_CHANGELOG.md must exist");
 
   const logoPath = path.join(pluginDir, manifest.icon);
   assert.ok(fs.existsSync(logoPath), "Logo file must exist");
@@ -609,6 +618,153 @@ test("orca-worker registers commands, syncs agent.status.changed to activity.jso
     await deactivateWorker();
     assert.equal(runtime.getWorkingCount(), 0);
     assert.equal(fakeHudRunning, false);
+  } finally {
+    await deactivateWorker();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("parseOrcaAccountListPayload normalizes Antigravity, Codex, Copilot and skips unavailable providers", () => {
+  const sample = {
+    ok: true,
+    result: {
+      rateLimits: {
+        claude: { provider: "claude", status: "unavailable", error: "No subscription plan" },
+        codex: {
+          provider: "codex",
+          status: "ok",
+          planType: "free",
+          session: { usedPercent: 12, windowMinutes: 300, resetsAt: 1800107346000 },
+          weekly: null,
+        },
+        antigravity: {
+          provider: "antigravity",
+          status: "ok",
+          buckets: [
+            { id: "gemini-5h", group: "Gemini Models", windowMinutes: 300, usedPercent: 33, resetsAt: 1797520473000 },
+            { id: "gemini-weekly", group: "Gemini Models", windowMinutes: 10080, usedPercent: 35, resetsAt: 1797931408000 },
+          ],
+        },
+        copilot: {
+          provider: "copilot",
+          status: "ok",
+          planType: "Free",
+          buckets: [
+            { name: "Chat", windowMinutes: 43200, usedPercent: 5, resetsAt: 1798761600000 },
+            { name: "Completions", windowMinutes: 43200, usedPercent: 0, resetsAt: 1798761600000 },
+          ],
+        },
+        copilotAuthConfigured: true,
+      },
+    },
+  };
+
+  const snap = parseOrcaAccountListPayload(sample, 1_797_515_000_000);
+  assert.equal(snap.status, "ok");
+  assert.equal(snap.source, "orca-accounts");
+  assert.equal(snap.quotas.length, 5);
+
+  const byId = new Map(snap.quotas.map((q) => [q.id, q]));
+  assert.equal(byId.get("codex:session").remainingPercent, 88);
+  assert.equal(byId.get("codex:session").color, "#10b981");
+  assert.equal(byId.get("antigravity:gemini-5h").remainingPercent, 67);
+  assert.equal(byId.get("antigravity:gemini-5h").legacyId, "gemini-5h");
+  assert.equal(byId.get("copilot:chat").remainingPercent, 95);
+  assert.equal(byId.get("copilot:completions").remainingPercent, 100);
+  assert.ok(snap.providers.some((p) => p.id === "claude" && p.status === "unavailable"));
+});
+
+test("customizable 4-ring mapping supports explicit providers, auto fill, hidden slots, and legacy IDs", () => {
+  const quotas = [
+    { id: "antigravity:gemini-5h", legacyId: "gemini-5h", shortLabel: "G 5h", remainingPercent: 67, color: "#38bdf8" },
+    { id: "antigravity:gemini-weekly", legacyId: "gemini-weekly", shortLabel: "G 周", remainingPercent: 65, color: "#2563eb" },
+    { id: "codex:session", shortLabel: "Codex 5h", remainingPercent: 90, color: "#10b981" },
+    { id: "copilot:chat", shortLabel: "Copilot Chat", remainingPercent: 100, color: "#a855f7" },
+  ];
+
+  const custom = mapBucketsToFourGauges(quotas, SLOT_DEFAULTS, [
+    "codex:session",
+    "copilot:chat",
+    "gemini-5h",
+    "none",
+  ]);
+  assert.equal(custom[0].item.id, "codex:session");
+  assert.equal(custom[0].color, "#10b981");
+  assert.equal(custom[1].item.id, "copilot:chat");
+  assert.equal(custom[2].item.id, "antigravity:gemini-5h");
+  assert.equal(custom[3].hidden, true);
+  assert.equal(custom[3].item, null);
+
+  const autoPlusCustom = mapBucketsToFourGauges(quotas, SLOT_DEFAULTS, [
+    "codex:session",
+    "auto",
+    "auto",
+    "auto",
+  ]);
+  assert.equal(autoPlusCustom[0].item.id, "codex:session");
+  assert.equal(autoPlusCustom[1].item.id, "antigravity:gemini-5h");
+  assert.equal(autoPlusCustom[2].item.id, "antigravity:gemini-weekly");
+  assert.equal(autoPlusCustom[3].item.id, "copilot:chat");
+});
+
+test("orca-worker persists rings.set to ring-config.json and syncs settings", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nw-ring-worker-"));
+  const ringConfigFile = path.join(tempDir, "ring-config.json");
+  const panelHandlers = new Map();
+  const postedEvents = [];
+  const savedSettings = new Map([["autoLaunchHud", true]]);
+
+  const mockOrca = {
+    log: () => {},
+    commands: { register: () => ({ dispose() {} }) },
+    panels: {
+      handle(name, fn) {
+        panelHandlers.set(name, fn);
+        return { dispose() {} };
+      },
+      post(event, payload) {
+        postedEvents.push({ event, payload });
+      },
+    },
+    events: { on: () => ({ dispose() {} }) },
+    settings: {
+      async get(key) {
+        return savedSettings.get(key);
+      },
+      async set(key, value) {
+        savedSettings.set(key, value);
+      },
+    },
+    host: {
+      has: () => false,
+      call: async () => ({}),
+    },
+  };
+
+  try {
+    activateWorker(mockOrca, {
+      env: {
+        PLUGIN_DATA: tempDir,
+        QUOTA_HUD_RING_CONFIG_FILE: ringConfigFile,
+        NAIWA_NO_AUTO_START: "1",
+      },
+      provider: createQuotaProvider({ findBinaryFn: () => null }),
+      isHudRunning: async () => ({ running: false, pid: null }),
+    });
+
+    const initialRings = await panelHandlers.get("rings.get")({});
+    assert.deepEqual(initialRings.slots, ["auto", "auto", "auto", "auto"]);
+
+    const setRes = await panelHandlers.get("rings.set")({
+      slots: ["codex:session", "antigravity:gemini-5h", "copilot:chat", "none"],
+    });
+    assert.deepEqual(setRes.slots, ["codex:session", "antigravity:gemini-5h", "copilot:chat", "none"]);
+    assert.equal(savedSettings.get("ringSlot1"), "codex:session");
+    assert.equal(savedSettings.get("ringSlot4"), "none");
+
+    const disk = JSON.parse(fs.readFileSync(ringConfigFile, "utf8"));
+    assert.deepEqual(disk.slots, ["codex:session", "antigravity:gemini-5h", "copilot:chat", "none"]);
+    assert.ok(postedEvents.some((e) => e.event === "ringConfig.changed"));
   } finally {
     await deactivateWorker();
     fs.rmSync(tempDir, { recursive: true, force: true });

@@ -135,6 +135,9 @@ export function resolveHudPaths(
   const historyFile = env.QUOTA_HISTORY_FILE
     ? pathApi.resolve(env.QUOTA_HISTORY_FILE)
     : pathApi.resolve(pluginDataDir, "history.json");
+  const ringConfigFile = env.QUOTA_HUD_RING_CONFIG_FILE
+    ? pathApi.resolve(env.QUOTA_HUD_RING_CONFIG_FILE)
+    : pathApi.resolve(pluginDataDir, "ring-config.json");
 
   return {
     pluginDataDir,
@@ -149,6 +152,7 @@ export function resolveHudPaths(
     activityFile,
     stateFile,
     historyFile,
+    ringConfigFile,
     refreshSec:
       Number.isFinite(Number(env.QUOTA_HUD_REFRESH_SEC)) &&
       Number(env.QUOTA_HUD_REFRESH_SEC) >= 30
@@ -225,6 +229,37 @@ export async function writeDesiredHudState(stateFile, desiredOpen) {
   } catch {
     // Ignore transient disk write failures
   }
+}
+
+export function readRingConfig(ringConfigFile) {
+  const defaults = ["auto", "auto", "auto", "auto"];
+  if (!ringConfigFile) return defaults;
+  try {
+    const parsed = JSON.parse(fsSync.readFileSync(ringConfigFile, "utf8"));
+    const slots = Array.isArray(parsed?.slots) ? parsed.slots : Array.isArray(parsed) ? parsed : [];
+    return [0, 1, 2, 3].map((i) =>
+      typeof slots[i] === "string" && slots[i].trim() ? slots[i].trim() : "auto",
+    );
+  } catch {
+    return defaults;
+  }
+}
+
+export function writeRingConfig(ringConfigFile, slots) {
+  if (!ringConfigFile) return ["auto", "auto", "auto", "auto"];
+  const normalized = [0, 1, 2, 3].map((i) =>
+    typeof slots?.[i] === "string" && slots[i].trim() ? slots[i].trim() : "auto",
+  );
+  try {
+    fsSync.mkdirSync(path.dirname(ringConfigFile), { recursive: true });
+    writeAtomicSync(
+      ringConfigFile,
+      `${JSON.stringify({ slots: normalized, updatedAt: new Date().toISOString() })}\n`,
+    );
+  } catch {
+    // Best-effort ring config sync
+  }
+  return normalized;
 }
 
 export function readDesiredHudOpen(stateFile) {
@@ -376,6 +411,7 @@ export async function startFloatingHud({
       activityFile,
       stateFile,
       historyFile,
+      ringConfigFile,
       refreshSec,
       workingRefreshSec,
       targetBundleId,
@@ -444,6 +480,8 @@ export async function startFloatingHud({
             activityFile,
             "--state-file",
             stateFile,
+            "--ring-config-file",
+            ringConfigFile,
             "--refresh-sec",
             String(refreshSec),
             "--working-refresh-sec",

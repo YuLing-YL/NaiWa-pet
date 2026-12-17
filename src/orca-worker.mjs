@@ -4,11 +4,14 @@ import { createHistoryStore, getDemoHistory } from "./history-store.mjs";
 import {
   isHudRunning,
   readDesiredHudOpen,
+  readRingConfig,
   resolveHudPaths,
   startFloatingHud,
   stopFloatingHud,
   writeActivitySnapshot,
+  writeRingConfig,
 } from "./hud-manager.mjs";
+import { normalizeRingConfig } from "./hud/hud-core.mjs";
 import { createQuotaProvider, formatQuotaSummaryText, getDemoSnapshot } from "./quota-provider.mjs";
 
 function getDistDir() {
@@ -51,6 +54,8 @@ export default function activate(orca, testOverrides = {}) {
   const disposables = [];
   let heartbeatTimer = null;
   let lastSnapshot = null;
+  let currentRingSlots = readRingConfig(paths.ringConfigFile);
+  let ringInitPromise = null;
   let lastHudStatus = {
     running: false,
     pid: null,
@@ -149,6 +154,44 @@ export default function activate(orca, testOverrides = {}) {
     } catch {
       // Ignore panel post errors when no panels are open
     }
+  }
+
+  async function loadRingConfigFromSettings() {
+    const fileSlots = readRingConfig(paths.ringConfigFile);
+    const merged = [...fileSlots];
+    for (let i = 0; i < 4; i += 1) {
+      try {
+        const val = await orca?.settings?.get?.(`ringSlot${i + 1}`);
+        if (typeof val === "string" && val.trim()) {
+          // If Orca settings is non-default OR file wasn't customized yet, prefer Orca settings
+          if (val.trim() !== "auto" || !merged[i] || merged[i] === "auto") {
+            merged[i] = val.trim();
+          }
+        }
+      } catch {
+        // Ignore individual setting read failure
+      }
+    }
+    currentRingSlots = writeRingConfig(paths.ringConfigFile, normalizeRingConfig(merged));
+    return currentRingSlots;
+  }
+
+  async function updateRingConfig(nextSlots, { syncToSettings = true } = {}) {
+    if (ringInitPromise) {
+      await ringInitPromise.catch(() => {});
+    }
+    currentRingSlots = writeRingConfig(paths.ringConfigFile, normalizeRingConfig(nextSlots));
+    if (syncToSettings && orca?.settings?.set) {
+      for (let i = 0; i < 4; i += 1) {
+        try {
+          await orca.settings.set(`ringSlot${i + 1}`, currentRingSlots[i]);
+        } catch {
+          // Ignore if a dynamic bucket ID is outside static enum
+        }
+      }
+    }
+    postPanelEvent("ringConfig.changed", { slots: currentRingSlots });
+    return currentRingSlots;
   }
 
   async function fetchQuotaPayload({ forceRefresh = false, preview = false } = {}) {
@@ -295,7 +338,19 @@ export default function activate(orca, testOverrides = {}) {
           fetchQuotaPayload({ forceRefresh, preview }),
           refreshHudStatusState(),
         ]);
-        return { snapshot, hud };
+        return { snapshot, hud, ringConfig: currentRingSlots };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("rings.get", async () => {
+        if (ringInitPromise) await ringInitPromise.catch(() => {});
+        return { slots: currentRingSlots };
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("rings.set", async (input) => {
+        const slots = await updateRingConfig(input?.slots, { syncToSettings: true });
+        return { slots };
       }),
     );
     disposables.push(
@@ -360,6 +415,22 @@ export default function activate(orca, testOverrides = {}) {
     );
   }
 
+  if (orca?.settings?.onDidChange) {
+    disposables.push(
+      orca.settings.onDidChange(({ key }) => {
+        if (disposed || !key || !key.startsWith("ringSlot")) return;
+        const idx = Number(key.replace("ringSlot", "")) - 1;
+        if (!Number.isInteger(idx) || idx < 0 || idx > 3) return;
+        void Promise.resolve(orca.settings.get(key)).then((val) => {
+          if (disposed || typeof val !== "string" || !val.trim()) return;
+          const next = [...currentRingSlots];
+          next[idx] = val.trim();
+          void updateRingConfig(next, { syncToSettings: false });
+        });
+      }),
+    );
+  }
+
   // Keep long-running task timestamps fresh & sync status bar if HUD exited externally
   heartbeatTimer = setInterval(() => {
     if (disposed) return;
@@ -405,6 +476,7 @@ export default function activate(orca, testOverrides = {}) {
     }
   }
 
+  ringInitPromise = loadRingConfigFromSettings();
   void initAsync();
 
   const runtime = {

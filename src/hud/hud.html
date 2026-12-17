@@ -114,6 +114,7 @@
         domHoveredSlot: null,
         hostHoveredSlot: null,
         snapshot: null,
+        ringConfig: CORE.DEFAULT_RING_SLOTS.slice(),
         slots: SLOT_DEFAULTS.map((d) => ({ ...d, item: null })),
       };
 
@@ -1072,7 +1073,13 @@
         uiState.slots.forEach((slot, idx) => {
           const el = gaugeEls[idx];
           if (!el) return;
+          el.hidden = Boolean(slot.hidden);
+          if (slot.hidden) {
+            el.classList.remove("is-alert", "is-hovered");
+            return;
+          }
           const arc = el.querySelector(".hud-gauge-arc");
+          arc.style.stroke = slot.color || "";
           const pct =
             slot.item && typeof slot.item.remainingPercent === "number"
               ? Math.max(0, Math.min(100, slot.item.remainingPercent))
@@ -1121,7 +1128,7 @@
         if (!uiState.hasValidSnapshot && uiState.snapshot && uiState.snapshot.status !== "ok" && !uiState.snapshot.isDemo) {
           tooltipEl.hidden = false;
           tooltipEl.textContent =
-            uiState.snapshot.status === "auth_required" ? "请登录 agy" : "查询异常 · 右键刷新";
+            uiState.snapshot.status === "auth_required" ? "请登录对应 AI 账号" : "查询异常 · 右键刷新";
           reportSize();
           return;
         }
@@ -1156,9 +1163,43 @@
       function renderSnapshot(snap) {
         const isFirst = !uiState.hasReceivedFirstSnapshot;
         uiState.hasReceivedFirstSnapshot = true;
-        const merged = CORE.mergeSnapshotWithFallback(uiState, snap, uiState.lowThreshold, SLOT_DEFAULTS);
+        const merged = CORE.mergeSnapshotWithFallback(
+          uiState,
+          snap,
+          uiState.lowThreshold,
+          SLOT_DEFAULTS,
+          uiState.ringConfig,
+        );
         applyEvaluatedState(merged, !isFirst);
       }
+
+      window.__setRingConfig = function (rawOrB64) {
+        let parsed = rawOrB64;
+        if (typeof rawOrB64 === "string") {
+          try {
+            const bytes = Uint8Array.from(atob(rawOrB64), (c) => c.charCodeAt(0));
+            const jsonStr = new TextDecoder("utf-8").decode(bytes);
+            parsed = JSON.parse(jsonStr);
+          } catch {
+            try {
+              parsed = JSON.parse(rawOrB64);
+            } catch {
+              parsed = CORE.DEFAULT_RING_SLOTS;
+            }
+          }
+        }
+        uiState.ringConfig = CORE.normalizeRingConfig(parsed);
+        const currentSnap = uiState.snapshot || { status: "init", quotas: [] };
+        const merged = CORE.mergeSnapshotWithFallback(
+          uiState,
+          currentSnap,
+          uiState.lowThreshold,
+          SLOT_DEFAULTS,
+          uiState.ringConfig,
+        );
+        applyEvaluatedState(merged, false);
+        reportSize();
+      };
 
       function reportSize() {
         requestAnimationFrame(() => {
@@ -1190,6 +1231,10 @@
         }
         let matchedSlot = null;
         gaugeEls.forEach((el, idx) => {
+          if (el.hidden) {
+            el.classList.remove("is-hovered");
+            return;
+          }
           const r = el.getBoundingClientRect();
           const pad = 3;
           const inside =

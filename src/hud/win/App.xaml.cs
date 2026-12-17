@@ -13,6 +13,7 @@ public sealed class HudConfig
     public string PidFilePath { get; set; } = "";
     public string ActivityFilePath { get; set; } = "";
     public string StateFilePath { get; set; } = "";
+    public string RingConfigFilePath { get; set; } = "";
     public double RefreshSec { get; set; } = 300;
     public double WorkingRefreshSec { get; set; } = 30;
     public string TargetBundleId { get; set; } = "com.stablyai.orca";
@@ -27,6 +28,7 @@ public sealed class HudConfig
         {
             ActivityFilePath = Path.Combine(defaultDataDir, "activity.json"),
             StateFilePath = Path.Combine(defaultDataDir, "hud-state.json"),
+            RingConfigFilePath = Path.Combine(defaultDataDir, "ring-config.json"),
         };
 
         for (int i = 0; i < args.Length; i++)
@@ -52,6 +54,9 @@ public sealed class HudConfig
                     break;
                 case "--state-file":
                     if (next != null) { cfg.StateFilePath = next; i++; }
+                    break;
+                case "--ring-config-file":
+                    if (next != null) { cfg.RingConfigFilePath = next; i++; }
                     break;
                 case "--refresh-sec":
                     if (next != null && double.TryParse(next, NumberStyles.Float, CultureInfo.InvariantCulture, out double refresh) && refresh >= 30)

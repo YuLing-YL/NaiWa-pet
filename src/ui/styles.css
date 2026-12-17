@@ -243,6 +243,110 @@ body {
   gap: 8px;
 }
 
+.qm-summary[hidden] {
+  display: none;
+}
+
+.qm-providers-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.qm-providers-strip[hidden] {
+  display: none;
+}
+
+.qm-provider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--qm-radius-pill);
+  font-size: 11px;
+  background: var(--qm-surface);
+  border: 1px solid var(--qm-border-soft);
+  color: var(--qm-text-muted);
+}
+
+.qm-provider-pill.is-ok {
+  color: var(--qm-text);
+  border-color: var(--qm-border);
+}
+
+.qm-provider-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--qm-text-subtle);
+  flex-shrink: 0;
+}
+
+.qm-rings-box {
+  background: var(--qm-surface);
+  border: 1px solid var(--qm-border-soft);
+  border-radius: var(--qm-radius-lg);
+  padding: 9px 12px;
+}
+
+.qm-rings-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--qm-text);
+  user-select: none;
+}
+
+.qm-rings-status {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--qm-text-muted);
+}
+
+.qm-rings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.qm-ring-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--qm-text-muted);
+}
+
+.qm-ring-select {
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: var(--qm-radius-md);
+  border: 1px solid var(--qm-border);
+  background: var(--qm-bg);
+  color: var(--qm-text);
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.qm-rings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.qm-rings-tip {
+  font-size: 11px;
+  color: var(--qm-text-subtle);
+}
+
 .qm-stat-card {
   background: var(--qm-surface);
   border: 1px solid var(--qm-border-soft);
@@ -323,6 +427,9 @@ body {
   font-size: 13px;
   font-weight: 600;
   color: var(--qm-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .qm-card-window {

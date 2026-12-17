@@ -8,6 +8,7 @@ struct HudConfig {
   var pidFilePath: String = ""
   var activityFilePath: String = ""
   var stateFilePath: String = ""
+  var ringConfigFilePath: String = ""
   var refreshSec: TimeInterval = 300
   var workingRefreshSec: TimeInterval = 30
   var targetBundleId: String = "com.stablyai.orca"
@@ -17,6 +18,7 @@ struct HudConfig {
     let defaultDataDir = "\(NSHomeDirectory())/.orca/plugin-data/naiwa-pet"
     cfg.activityFilePath = "\(defaultDataDir)/activity.json"
     cfg.stateFilePath = "\(defaultDataDir)/hud-state.json"
+    cfg.ringConfigFilePath = "\(defaultDataDir)/ring-config.json"
 
     var i = 1
     while i < args.count {
@@ -35,6 +37,8 @@ struct HudConfig {
         if let v = next { cfg.activityFilePath = v; i += 1 }
       case "--state-file":
         if let v = next { cfg.stateFilePath = v; i += 1 }
+      case "--ring-config-file":
+        if let v = next { cfg.ringConfigFilePath = v; i += 1 }
       case "--refresh-sec":
         if let v = next, let sec = TimeInterval(v), sec >= 30 { cfg.refreshSec = sec; i += 1 }
       case "--working-refresh-sec":
@@ -99,6 +103,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
   private var lastBucketPercents = [String: Double]()
   private var lastQuotaStatus: String = "init"
   private var lastQuotaSummary: String = "暂无"
+  private var lastRingConfigJson: String = ""
   private var screenObserver: NSObjectProtocol?
   private var terminateObserver: NSObjectProtocol?
 
@@ -176,6 +181,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         guard let self else { return }
         if self.panel.isVisible {
           self.pollActivity()
+          self.pollRingConfig()
         }
       }
     }
@@ -677,6 +683,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     syncVisibility(with: app)
     if panel.isVisible {
       pollActivity()
+      pollRingConfig()
       let targetInterval = (activeRunCount > 0) ? config.workingRefreshSec : config.refreshSec
       if let last = lastFetchDate, Date().timeIntervalSince(last) >= targetInterval {
         triggerFetch(force: false)
@@ -707,6 +714,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     pushDemoWeakState()
     pushDemoDeadState()
     pushPetState()
+    pollRingConfig(force: true)
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -799,6 +807,24 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     let js = "window.__applyBase64Quota && window.__applyBase64Quota('\(b64)');"
     webView.evaluateJavaScript(js, completionHandler: nil)
     checkLowQuotaNotifications(jsonText)
+  }
+
+  private func pollRingConfig(force: Bool = false) {
+    guard !config.ringConfigFilePath.isEmpty,
+          let data = try? Data(contentsOf: URL(fileURLWithPath: config.ringConfigFilePath)),
+          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let slots = json["slots"] as? [String],
+          let slotsData = try? JSONSerialization.data(withJSONObject: slots),
+          let slotsJson = String(data: slotsData, encoding: .utf8) else {
+      return
+    }
+    if !force && slotsJson == lastRingConfigJson {
+      return
+    }
+    lastRingConfigJson = slotsJson
+    let b64 = Data(slotsJson.utf8).base64EncodedString()
+    let js = "window.__setRingConfig && window.__setRingConfig('\(b64)');"
+    webView.evaluateJavaScript(js, completionHandler: nil)
   }
 
   private func checkLowQuotaNotifications(_ jsonText: String) {
@@ -1071,7 +1097,7 @@ final class HudController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     var env = ProcessInfo.processInfo.environment
     let currentPath = env["PATH"] ?? "/usr/bin:/bin"
-    let extraPaths = "\(homeDir)/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+    let extraPaths = "/Applications/Orca.app/Contents/Resources/bin:\(homeDir)/.local/bin:/opt/homebrew/bin:/usr/local/bin"
     env["PATH"] = "\(extraPaths):\(currentPath)"
     process.environment = env
 

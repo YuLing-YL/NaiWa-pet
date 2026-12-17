@@ -1,5 +1,38 @@
+const PRESET_RING_OPTIONS = [
+  { value: "antigravity:gemini-5h", label: "Antigravity · Gemini 5h" },
+  { value: "antigravity:gemini-weekly", label: "Antigravity · Gemini 周" },
+  { value: "antigravity:3p-5h", label: "Antigravity · Claude/GPT 5h" },
+  { value: "antigravity:3p-weekly", label: "Antigravity · Claude/GPT 周" },
+  { value: "codex:session", label: "Codex · 5h" },
+  { value: "codex:weekly", label: "Codex · 周" },
+  { value: "codex:monthly", label: "Codex · 月" },
+  { value: "claude:session", label: "Claude · 5h" },
+  { value: "claude:weekly", label: "Claude · 周" },
+  { value: "copilot:chat", label: "Copilot · Chat" },
+  { value: "copilot:completions", label: "Copilot · Completions" },
+  { value: "gemini:session", label: "Gemini CLI · 5h" },
+  { value: "gemini:weekly", label: "Gemini CLI · 周" },
+  { value: "cursor:session", label: "Cursor · 5h" },
+  { value: "cursor:weekly", label: "Cursor · 周" },
+  { value: "deepseek:session", label: "DeepSeek · 5h" },
+  { value: "deepseek:weekly", label: "DeepSeek · 周" },
+  { value: "kimi:session", label: "Kimi · 5h" },
+  { value: "kimi:weekly", label: "Kimi · 周" },
+  { value: "minimax:session", label: "MiniMax · 5h" },
+  { value: "minimax:weekly", label: "MiniMax · 周" },
+  { value: "grok:session", label: "Grok · 5h" },
+  { value: "grok:weekly", label: "Grok · 周" },
+  { value: "opencode-go:session", label: "OpenCode Go · 5h" },
+  { value: "opencode-go:weekly", label: "OpenCode Go · 周" },
+  { value: "zcode:session", label: "ZCode · 5h" },
+  { value: "zcode:weekly", label: "ZCode · 周" },
+  { value: "muse:session", label: "Muse · 5h" },
+  { value: "muse:weekly", label: "Muse · 周" },
+];
+
 const state = {
   snapshot: null,
+  ringConfig: ["auto", "auto", "auto", "auto"],
   loading: false,
   hudRunning: false,
   hudBusy: false,
@@ -18,6 +51,15 @@ const el = {
   creditsValue: document.getElementById("qm-credits-value"),
   checkedValue: document.getElementById("qm-checked-value"),
   notice: document.getElementById("qm-notice"),
+  providersStrip: document.getElementById("qm-providers-strip"),
+  ringsStatus: document.getElementById("qm-rings-status"),
+  ringsResetBtn: document.getElementById("qm-rings-reset"),
+  ringSelects: [
+    document.getElementById("qm-ring-0"),
+    document.getElementById("qm-ring-1"),
+    document.getElementById("qm-ring-2"),
+    document.getElementById("qm-ring-3"),
+  ],
   trendBar: document.getElementById("qm-trend-bar"),
   range24hBtn: document.getElementById("qm-range-24h"),
   range7dBtn: document.getElementById("qm-range-7d"),
@@ -102,9 +144,10 @@ function getBadgeInfo(snapshot) {
   if (
     snapshot.status === "cli_missing" ||
     snapshot.status === "auth_required" ||
-    snapshot.status === "api_key_mode"
+    snapshot.status === "api_key_mode" ||
+    snapshot.status === "unavailable"
   ) {
-    return { text: "需要配置", cls: "qm-badge--warn" };
+    return { text: "未绑定 AI", cls: "qm-badge--warn" };
   }
   return { text: "查询异常", cls: "qm-badge--danger" };
 }
@@ -127,6 +170,109 @@ function setButtonsBusy(busy) {
   el.refreshBtn.disabled = busy;
   el.demoBtn.disabled = busy;
   el.refreshBtn.textContent = busy ? "查询中..." : "刷新";
+}
+
+function renderProvidersStrip(providers) {
+  if (!el.providersStrip) return;
+  clearElement(el.providersStrip);
+  if (!Array.isArray(providers) || providers.length === 0) {
+    el.providersStrip.hidden = true;
+    return;
+  }
+  const activeProviders = providers.filter((p) => p.status === "ok" && p.bucketCount > 0);
+  if (activeProviders.length === 0) {
+    el.providersStrip.hidden = true;
+    return;
+  }
+  el.providersStrip.hidden = false;
+  for (const prov of activeProviders) {
+    const pill = document.createElement("span");
+    pill.className = "qm-provider-pill is-ok";
+    const dot = document.createElement("span");
+    dot.className = "qm-provider-dot";
+    const matchingQuota = state.snapshot?.quotas?.find((q) => q.provider === prov.id);
+    if (matchingQuota?.color) {
+      dot.style.background = matchingQuota.color;
+    }
+    pill.appendChild(dot);
+    const label = document.createElement("span");
+    label.textContent = prov.planType ? `${prov.name} (${prov.planType})` : prov.name;
+    pill.appendChild(label);
+    el.providersStrip.appendChild(pill);
+  }
+}
+
+function renderRingSelectOptions(statusMsg = null) {
+  const quotas = Array.isArray(state.snapshot?.quotas) ? state.snapshot.quotas : [];
+  const liveById = new Map();
+  for (const q of quotas) {
+    if (q.id) liveById.set(q.id, q);
+  }
+
+  el.ringSelects.forEach((selectEl, idx) => {
+    if (!selectEl) return;
+    const currentValue = state.ringConfig[idx] || "auto";
+    clearElement(selectEl);
+
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "auto";
+    autoOpt.textContent = "自动分配 (Auto)";
+    selectEl.appendChild(autoOpt);
+
+    if (quotas.length > 0) {
+      const liveGroup = document.createElement("optgroup");
+      liveGroup.label = "当前已绑定 AI 额度";
+      for (const q of quotas) {
+        const opt = document.createElement("option");
+        opt.value = q.id;
+        const pct = q.remainingPercent !== null && q.remainingPercent !== undefined ? `${q.remainingPercent}%` : "—";
+        opt.textContent = `${q.group || q.providerName || q.id} · ${q.window || ""} (${pct})`;
+        liveGroup.appendChild(opt);
+      }
+      selectEl.appendChild(liveGroup);
+    }
+
+    const otherPresets = PRESET_RING_OPTIONS.filter((p) => !liveById.has(p.value));
+    if (otherPresets.length > 0) {
+      const presetGroup = document.createElement("optgroup");
+      presetGroup.label = "其他 Orca 支持的 AI";
+      for (const preset of otherPresets) {
+        const opt = document.createElement("option");
+        opt.value = preset.value;
+        opt.textContent = preset.label;
+        presetGroup.appendChild(opt);
+      }
+      selectEl.appendChild(presetGroup);
+    }
+
+    if (
+      currentValue !== "auto" &&
+      currentValue !== "none" &&
+      !liveById.has(currentValue) &&
+      !PRESET_RING_OPTIONS.some((p) => p.value === currentValue)
+    ) {
+      const customOpt = document.createElement("option");
+      customOpt.value = currentValue;
+      customOpt.textContent = currentValue;
+      selectEl.appendChild(customOpt);
+    }
+
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "none";
+    noneOpt.textContent = "隐藏该圆环";
+    selectEl.appendChild(noneOpt);
+
+    selectEl.value = currentValue;
+  });
+
+  if (el.ringsStatus) {
+    if (statusMsg) {
+      el.ringsStatus.textContent = statusMsg;
+    } else {
+      const allAuto = state.ringConfig.every((v) => v === "auto");
+      el.ringsStatus.textContent = allAuto ? "自动分配" : "已自定义";
+    }
+  }
 }
 
 function buildSparklineSvg(points, statusKey) {
@@ -173,7 +319,13 @@ function renderQuotaCards(quotas, history) {
     const titleBox = document.createElement("div");
     const title = document.createElement("h3");
     title.className = "qm-card-title";
-    title.textContent = item.group || "未知模型分组";
+    if (item.color) {
+      const dot = document.createElement("span");
+      dot.className = "qm-provider-dot";
+      dot.style.background = item.color;
+      title.appendChild(dot);
+    }
+    title.appendChild(document.createTextNode(item.group || "未知模型分组"));
     titleBox.appendChild(title);
 
     if (item.window || item.bucketName) {
@@ -214,7 +366,7 @@ function renderQuotaCards(quotas, history) {
     meta.className = "qm-card-meta";
 
     const leftMeta = document.createElement("span");
-    leftMeta.textContent = item.remainingText ? `余量: ${item.remainingText}` : "按需查询 · 无后台轮询";
+    leftMeta.textContent = item.remainingText ? `余量: ${item.remainingText}` : "Orca 账户实时额度";
 
     const rightMeta = document.createElement("span");
     rightMeta.textContent = formatResetLabel(item.resetAt, item.remainingPercent);
@@ -225,7 +377,11 @@ function renderQuotaCards(quotas, history) {
 
     const trend =
       item.id && history
-        ? history.ranges?.[state.trendRange]?.[item.id] || history.buckets?.[item.id] || null
+        ? history.ranges?.[state.trendRange]?.[item.id] ||
+          history.ranges?.[state.trendRange]?.[item.legacyId] ||
+          history.buckets?.[item.id] ||
+          history.buckets?.[item.legacyId] ||
+          null
         : null;
     if (trend && Array.isArray(trend.points) && trend.points.length >= 2) {
       const trendRow = document.createElement("div");
@@ -269,11 +425,13 @@ function renderDiagnosticCard(snapshot) {
 
   const heading = document.createElement("h2");
   if (snapshot.status === "cli_missing") {
-    heading.textContent = "未检测到 `agy` CLI";
+    heading.textContent = "未检测到 `orca` / `agy` CLI";
+  } else if (snapshot.status === "unavailable") {
+    heading.textContent = "暂未检测到已绑定的 AI 额度";
   } else if (snapshot.status === "auth_required") {
-    heading.textContent = "需要登录 Antigravity CLI";
+    heading.textContent = "需要登录对应 AI CLI";
   } else if (snapshot.status === "api_key_mode") {
-    heading.textContent = "当前处于 Gemini API Key 模式";
+    heading.textContent = "当前处于 API Key 计费模式";
   } else {
     heading.textContent = "未能读取实时额度";
   }
@@ -362,6 +520,9 @@ function renderSnapshot(snapshot) {
     el.notice.textContent = "";
   }
 
+  renderProvidersStrip(snapshot.providers);
+  renderRingSelectOptions();
+
   clearElement(el.content);
   const hasQuotas = Array.isArray(snapshot.quotas) && snapshot.quotas.length > 0;
   el.trendBar.hidden = !hasQuotas;
@@ -404,10 +565,13 @@ async function requestQuota(args = {}) {
   if (state.loading) return;
   setButtonsBusy(true);
   if (!state.snapshot) {
-    renderLoading(args.preview ? "正在生成示例预览..." : "正在读取当前额度...");
+    renderLoading(args.preview ? "正在生成示例预览..." : "正在读取 Orca 已绑定 AI 额度...");
   }
   try {
     const res = await requestWorker("quota.get", args);
+    if (Array.isArray(res?.ringConfig)) {
+      state.ringConfig = res.ringConfig;
+    }
     if (res?.hud) {
       updateHudButton(res.hud);
     }
@@ -426,6 +590,20 @@ async function requestQuota(args = {}) {
     });
   } finally {
     setButtonsBusy(false);
+  }
+}
+
+async function saveRingSlots(nextSlots) {
+  state.ringConfig = nextSlots;
+  renderRingSelectOptions("保存中...");
+  try {
+    const res = await requestWorker("rings.set", { slots: nextSlots });
+    if (Array.isArray(res?.slots)) {
+      state.ringConfig = res.slots;
+    }
+    renderRingSelectOptions("已同步到桌宠");
+  } catch (err) {
+    renderRingSelectOptions(`保存失败: ${err?.message || "未知错误"}`);
   }
 }
 
@@ -494,7 +672,7 @@ function exportQuotaData(format) {
     void downloadExportFile(
       `naiwa-pet-quota-${stamp}.json`,
       "application/json;charset=utf-8",
-      `${JSON.stringify({ range: state.trendRange, snapshot: snap }, null, 2)}\n`,
+      `${JSON.stringify({ range: state.trendRange, ringConfig: state.ringConfig, snapshot: snap }, null, 2)}\n`,
     );
     return;
   }
@@ -508,7 +686,7 @@ function exportQuotaData(format) {
   };
   const rangeBuckets = snap.history?.ranges?.[state.trendRange] || snap.history?.buckets || {};
   for (const q of Array.isArray(snap.quotas) ? snap.quotas : []) {
-    const trend = q.id ? rangeBuckets[q.id] : null;
+    const trend = q.id ? rangeBuckets[q.id] || rangeBuckets[q.legacyId] : null;
     rows.push(
       [
         "current",
@@ -555,6 +733,18 @@ el.exportJsonBtn.addEventListener("click", () => exportQuotaData("json"));
 el.exportCsvBtn.addEventListener("click", () => exportQuotaData("csv"));
 el.hudBtn?.addEventListener("click", () => void toggleHud());
 
+el.ringSelects.forEach((selectEl, idx) => {
+  selectEl?.addEventListener("change", () => {
+    const nextSlots = [...state.ringConfig];
+    nextSlots[idx] = selectEl.value || "auto";
+    void saveRingSlots(nextSlots);
+  });
+});
+
+el.ringsResetBtn?.addEventListener("click", () => {
+  void saveRingSlots(["auto", "auto", "auto", "auto"]);
+});
+
 el.refreshBtn.addEventListener("click", () => {
   void requestQuota({ forceRefresh: true, preview: false });
 });
@@ -569,6 +759,7 @@ el.demoBtn.addEventListener("click", () => {
 
 function init() {
   syncTheme();
+  renderRingSelectOptions();
   if (window.orca?.on) {
     window.orca.on("theme", (theme) => syncTheme(theme));
   }
@@ -579,6 +770,12 @@ function init() {
     window.orca.plugin.on("quota.updated", (snapshot) => {
       if (snapshot) {
         renderSnapshot(snapshot);
+      }
+    });
+    window.orca.plugin.on("ringConfig.changed", (payload) => {
+      if (Array.isArray(payload?.slots)) {
+        state.ringConfig = payload.slots;
+        renderRingSelectOptions();
       }
     });
   }

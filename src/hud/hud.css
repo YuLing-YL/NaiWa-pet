@@ -462,6 +462,10 @@ body {
   transition: opacity 0.2s ease;
 }
 
+.hud-gauge[hidden] {
+  display: none;
+}
+
 .hud-gauge {
   position: relative;
   width: var(--hud-ring-size);
@@ -510,7 +514,7 @@ body {
 .hud-gauge--cw .hud-gauge-arc { stroke: var(--hud-ring-cw); }
 
 .hud-gauge.is-alert .hud-gauge-arc {
-  stroke: var(--hud-ring-alert);
+  stroke: var(--hud-ring-alert) !important;
   animation: hud-alert-pulse 1.5s ease-in-out infinite;
 }
 

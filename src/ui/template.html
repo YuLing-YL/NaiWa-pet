@@ -43,6 +43,37 @@
 
     <div id="qm-notice" class="qm-notice" hidden></div>
 
+    <div id="qm-providers-strip" class="qm-providers-strip" hidden></div>
+
+    <details id="qm-rings-box" class="qm-rings-box" open>
+      <summary class="qm-rings-summary">
+        <span>桌面圆环配置（4 个槽位）</span>
+        <span id="qm-rings-status" class="qm-rings-status">自动分配</span>
+      </summary>
+      <div class="qm-rings-grid">
+        <label class="qm-ring-field">
+          <span>圆环 1</span>
+          <select id="qm-ring-0" class="qm-ring-select" data-slot="0"></select>
+        </label>
+        <label class="qm-ring-field">
+          <span>圆环 2</span>
+          <select id="qm-ring-1" class="qm-ring-select" data-slot="1"></select>
+        </label>
+        <label class="qm-ring-field">
+          <span>圆环 3</span>
+          <select id="qm-ring-2" class="qm-ring-select" data-slot="2"></select>
+        </label>
+        <label class="qm-ring-field">
+          <span>圆环 4</span>
+          <select id="qm-ring-3" class="qm-ring-select" data-slot="3"></select>
+        </label>
+      </div>
+      <div class="qm-rings-footer">
+        <span class="qm-rings-tip">修改后 2 秒内实时同步到桌宠圆环，也可在 Orca Settings → Plugins 中设置。</span>
+        <button id="qm-rings-reset" type="button" class="qm-btn qm-btn--ghost qm-btn--xs">恢复自动</button>
+      </div>
+    </details>
+
     <div id="qm-trend-bar" class="qm-trend-bar" hidden>
       <div class="qm-seg-group" role="group" aria-label="趋势时间范围">
         <span class="qm-trend-label">趋势</span>
