@@ -144,6 +144,9 @@ export function resolveHudPaths(
   const creditsCacheFile = env.QUOTA_CREDITS_CACHE_FILE
     ? pathApi.resolve(env.QUOTA_CREDITS_CACHE_FILE)
     : pathApi.resolve(pluginDataDir, "credits-cache.json");
+  const dailyClaimFile = env.QUOTA_DAILY_CLAIM_FILE
+    ? pathApi.resolve(env.QUOTA_DAILY_CLAIM_FILE)
+    : pathApi.resolve(pluginDataDir, "daily-claim.json");
 
   return {
     pluginDataDir,
@@ -161,6 +164,7 @@ export function resolveHudPaths(
     ringConfigFile,
     creditsConfigFile,
     creditsCacheFile,
+    dailyClaimFile,
     refreshSec:
       Number.isFinite(Number(env.QUOTA_HUD_REFRESH_SEC)) &&
       Number(env.QUOTA_HUD_REFRESH_SEC) >= 30

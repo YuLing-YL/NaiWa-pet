@@ -100,3 +100,44 @@
   - 积分配置与缓存文件路径：`~/.orca/plugin-data/naiwa-pet/credits-config.json`、`~/.orca/plugin-data/naiwa-pet/credits-cache.json`（可通过 `QUOTA_CREDITS_CONFIG_FILE` / `QUOTA_CREDITS_CACHE_FILE` 覆盖）。
   - 积分圆环 ID：`codebuddy:credits`（配色 `#06b6d4`）、`doubao:credits`（配色 `#ec4899`）；`kind: "credits"` 的桶携带 `creditsRemaining`、`creditsTotal`、`creditsBaseline`、`creditsLowThreshold`、`creditsExpiringSoon`、`creditsUnit`。
   - Worker 新增面板 RPC：`credits.get`、`credits.saveConfig`、`credits.login`、`credits.refresh`。
+
+---
+
+## [2026-12-18] 第四步：修复豆包悬浮窗失焦问题（同源直连 API + 独立额度管理页 + 零刷新复用标签页）
+
+- **分支 / Worktree**：`YuLing-YL/Ant-main`
+- **变更摘要**：
+  - **豆包同源直连 API 解析（`src/credit-providers.mjs`）**：
+    - 针对豆包 `/chat/` 页面积分仅存在于点击/悬浮菜单且失焦即关闭的问题，改为在已登录的 Orca `doubao.com` 浏览器标签页内通过 `fetch` 直接请求同源接口 `POST /alice/commerce/sale/subscription/quota_balance/detail/`（携带 `credentials: "include"` 与标准 Web 查询参数），无需触发悬浮窗即可结构化获取剩余可用额度、分组明细（套餐/赠送）、总额度及 7 天内即将到期额度（`extractDoubaoCreditsFromApiPayload()`）。
+  - **默认页与零刷新标签复用（`src/credit-providers.mjs`）**：
+    - 将豆包国内版默认打开页面由 `https://www.doubao.com/chat/` 切换为豆包独立额度管理页 `https://www.doubao.com/member/quota-management`（页面直接渲染「可用额度」数字，不依赖悬浮菜单），同时保留 `matchHosts: ["doubao.com"]` 以继续复用已打开的 `/chat/` 标签页。
+    - DOM 文本正则新增 `可用额度` 匹配作为 API 失败或国际版/自定义网址的兜底策略；复用已打开的 `doubao.com` 标签页时跳过 `orca reload`，避免打断用户当前对话或关闭弹窗。
+- **涉及文件**：
+  - 修改：`src/credit-providers.mjs`、`test/naiwa-pet.test.mjs`、`SHARED_CHANGELOG.md`（及重新构建的 `naiwa-pet/dist/*`）
+- **关键接口 / 约定**：
+  - 新增导出函数 `extractDoubaoCreditsFromApiPayload(payload, options)`，供 `fetchCreditProviderViaOrcaBrowser` 与单测直接调用。
+  - 未修改 `naiwa-pet/orca-plugin.json` 清单，沿用已有 Orca 授权指纹。
+
+---
+
+## [2026-12-18] 第五步：Orca 左下角状态栏并列显示 CodeBuddy / 豆包积分 + 一键领取每日额度
+
+- **分支 / Worktree**：`YuLing-YL/Ant-main`
+- **变更摘要**：
+  - **Orca 主窗口左下角状态栏集成（`naiwa-pet/orca-plugin.json`、`src/credit-providers.mjs`、`src/orca-worker.mjs`）**：
+    - 在清单新增两个左对齐原生状态栏项 `codebuddy-credits`（`CodeBuddy 1,758`）与 `doubao-credits`（`豆包 14,384`），在 macOS 与 Windows 版 Orca 主窗口底部左下角与内置账号额度并列显示。
+    - Worker 通过 `statusBar.update` 实时同步余额、预警配色（`warning`/`danger`）、悬停明细（总额、分组构成、到期时间、今日每日额度领取状态），点击状态栏条目即可触发立即刷新。
+  - **一键领取 WorkBuddy / 豆包每日额度（`src/daily-claim.mjs`、`src/orca-worker.mjs`、`src/ui/*`）**：
+    - 新增 `src/daily-claim.mjs`，在 macOS 下通过 Orca 原生后台 GUI（`orca computer` 无感驱动，不抢占前台窗口）自动化点击 WorkBuddy 成长计划「领取礼物」或豆包客户端「免费用豆包工作」活动页领取按钮，并自动识别验证码/页面不可用状态安全回退提示。
+    - 新增 `credits.claimDaily` 面板 RPC 与 5 个命令（`refreshCodeBuddyCredits`、`refreshDoubaoCredits`、`claimDailyAll`、`claimWorkBuddyDaily`、`claimDoubaoDaily`），领取后立即刷新积分、计算新增积分 `deltaCredits` 并持久化当日记录至 `~/.orca/plugin-data/naiwa-pet/daily-claim.json`。
+    - 右侧栏面板新增顶部「一键领每日额度」按钮、今日已领统计与各平台独立的「领每日额度」按钮。
+- **涉及文件**：
+  - 新增：`src/daily-claim.mjs`
+  - 修改：`naiwa-pet/orca-plugin.json`、`src/credit-providers.mjs`、`src/hud-manager.mjs`、`src/orca-worker.mjs`、`src/ui/template.html`、`src/ui/styles.css`、`src/ui/panel.js`、`test/naiwa-pet.test.mjs`、`SHARED_CHANGELOG.md`
+- **关键接口 / 约定（对其他 Worktree Agent 的注意事项）**：
+  - 新增持久文件路径：`~/.orca/plugin-data/naiwa-pet/daily-claim.json`（可通过 `QUOTA_DAILY_CLAIM_FILE` 覆盖）。
+  - 因 `naiwa-pet/orca-plugin.json` 新增了 5 个 `commands` 和 2 个左下角 `statusBarItems`，执行 `orca plugin dev reload ./naiwa-pet` 时会生成新的 Orca 授权指纹（`approval_required`），需由用户明确确认后再带 `--approve <fingerprint>` 重载。
+  - **补充调整（2026-12-18）**：
+    - 修正 WorkBuddy 每日积分领取路径：改为在 WorkBuddy 主页左下角点击头像坐标，打开「**Buddy加油站**」卡片后识别可领取按钮或 `今日已领取`（不再进入「成长计划」弹窗）。
+    - 强化领取后自动刷新：`claimDailyCredits` 在触发领取后增加短暂结算等待（1.5s），串行等待并发刷新完成后强制刷新积分缓存、全量额度快照、左下角状态栏与 4 个桌宠圆环，并在结果文案中明确汇报当前最新余额。
+    - 精简桌宠悬浮窗积分圆环悬停提示（`src/hud/hud-core.mjs`）：仅显示 `buddy <剩余积分>` 与 `豆 <剩余积分>`（如 `buddy 1757.79`、`豆 14,384`），避免超出悬浮窗宽度截断。

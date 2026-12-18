@@ -63,8 +63,10 @@ const state = {
   ringConfig: ["auto", "auto", "auto", "auto"],
   creditConfig: null,
   creditCache: {},
+  dailyClaim: {},
   creditPresets: FALLBACK_CREDIT_PRESETS,
   creditBusy: {},
+  claimBusy: {},
   loading: false,
   hudRunning: false,
   hudBusy: false,
@@ -93,6 +95,8 @@ const el = {
     document.getElementById("qm-ring-3"),
   ],
   creditsStatus: document.getElementById("qm-credits-status"),
+  claimSummary: document.getElementById("qm-claim-summary"),
+  claimAllBtn: document.getElementById("qm-claim-all-btn"),
   creditsList: document.getElementById("qm-credits-list"),
   trendBar: document.getElementById("qm-trend-bar"),
   range24hBtn: document.getElementById("qm-range-24h"),
@@ -330,12 +334,36 @@ function getCreditStatusBadge(entry) {
   return { text: "抓取异常", cls: "qm-badge--danger" };
 }
 
+function getTodayDateKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function isDailyClaimedToday(claimEntry) {
+  if (!claimEntry || typeof claimEntry !== "object") return false;
+  return (
+    claimEntry.date === getTodayDateKey() &&
+    (claimEntry.status === "claimed" || claimEntry.status === "already_claimed")
+  );
+}
+
 function renderCreditAccounts() {
   if (!el.creditsList) return;
   clearElement(el.creditsList);
 
   const presets = state.creditPresets || FALLBACK_CREDIT_PRESETS;
   const config = state.creditConfig || {};
+  const providerIds = Object.keys(presets);
+  const anyClaimBusy = Boolean(state.claimBusy.all) || providerIds.some((id) => state.claimBusy[id]);
+  const claimedCount = providerIds.filter((id) => isDailyClaimedToday(state.dailyClaim?.[id])).length;
+
+  if (el.claimSummary) {
+    el.claimSummary.textContent = `今日每日额度：已领 ${claimedCount}/${providerIds.length}（WorkBuddy · 豆包）`;
+  }
+  if (el.claimAllBtn) {
+    el.claimAllBtn.disabled = anyClaimBusy;
+    el.claimAllBtn.textContent = state.claimBusy.all ? "领取中..." : "一键领每日额度";
+  }
 
   for (const [providerId, preset] of Object.entries(presets)) {
     const cfg = config[providerId] || {
@@ -345,7 +373,10 @@ function renderCreditAccounts() {
       lowAlertThreshold: 0,
     };
     const entry = state.creditCache?.[providerId] || null;
+    const claimEntry = state.dailyClaim?.[providerId] || null;
+    const claimedToday = isDailyClaimedToday(claimEntry);
     const isBusy = Boolean(state.creditBusy[providerId]);
+    const isClaimBusy = Boolean(state.claimBusy[providerId] || state.claimBusy.all);
 
     const item = document.createElement("div");
     item.className = "qm-credit-item";
@@ -456,20 +487,35 @@ function renderCreditAccounts() {
     loginBtn.type = "button";
     loginBtn.className = "qm-btn qm-btn--ghost qm-btn--xs";
     loginBtn.textContent = "登录账号";
-    loginBtn.disabled = isBusy;
+    loginBtn.disabled = isBusy || isClaimBusy;
     loginBtn.addEventListener("click", () => void triggerCreditLogin(providerId));
+
+    const claimBtn = document.createElement("button");
+    claimBtn.type = "button";
+    claimBtn.className = claimedToday ? "qm-btn qm-btn--ghost qm-btn--xs" : "qm-btn qm-btn--secondary qm-btn--xs";
+    claimBtn.textContent = isClaimBusy ? "领取中..." : claimedToday ? "今日已领" : "领每日额度";
+    claimBtn.disabled = isBusy || isClaimBusy;
+    claimBtn.addEventListener("click", () => void triggerDailyClaim(providerId));
 
     const fetchBtn = document.createElement("button");
     fetchBtn.type = "button";
     fetchBtn.className = "qm-btn qm-btn--primary qm-btn--xs";
     fetchBtn.textContent = isBusy ? "抓取中..." : "抓取积分";
-    fetchBtn.disabled = isBusy;
+    fetchBtn.disabled = isBusy || isClaimBusy;
     fetchBtn.addEventListener("click", () => void triggerCreditRefresh(providerId));
 
     btns.appendChild(loginBtn);
+    btns.appendChild(claimBtn);
     btns.appendChild(fetchBtn);
     actions.appendChild(btns);
     item.appendChild(actions);
+
+    if (claimEntry?.message && (claimEntry.date === getTodayDateKey() || claimEntry.status === "error" || claimEntry.status === "opened_for_manual" || claimEntry.status === "app_not_running")) {
+      const claimMsg = document.createElement("p");
+      claimMsg.className = "qm-claim-msg";
+      claimMsg.textContent = claimEntry.message;
+      item.appendChild(claimMsg);
+    }
 
     if (entry?.message) {
       const msg = document.createElement("p");
@@ -838,6 +884,7 @@ async function loadCreditState() {
     if (res?.presets) state.creditPresets = res.presets;
     if (res?.config) state.creditConfig = res.config;
     if (res?.cache) state.creditCache = res.cache;
+    if (res?.dailyClaim) state.dailyClaim = res.dailyClaim;
     renderCreditAccounts();
   } catch {
     renderCreditAccounts();
@@ -850,6 +897,7 @@ async function saveCreditConfig(providerId, patch) {
     const res = await requestWorker("credits.saveConfig", { providerId, patch });
     if (res?.config) state.creditConfig = res.config;
     if (res?.cache) state.creditCache = res.cache;
+    if (res?.dailyClaim) state.dailyClaim = res.dailyClaim;
     if (res?.snapshot) renderSnapshot(res.snapshot);
     renderCreditAccounts();
     if (el.creditsStatus) el.creditsStatus.textContent = "已保存";
@@ -884,6 +932,7 @@ async function triggerCreditRefresh(providerId) {
     const res = await requestWorker("credits.refresh", { providerId });
     if (res?.config) state.creditConfig = res.config;
     if (res?.cache) state.creditCache = res.cache;
+    if (res?.dailyClaim) state.dailyClaim = res.dailyClaim;
     if (res?.snapshot) renderSnapshot(res.snapshot);
     if (el.creditsStatus) el.creditsStatus.textContent = "抓取完成";
   } catch (err) {
@@ -892,6 +941,31 @@ async function triggerCreditRefresh(providerId) {
     }
   } finally {
     state.creditBusy[providerId] = false;
+    renderCreditAccounts();
+  }
+}
+
+async function triggerDailyClaim(providerId = "all") {
+  state.claimBusy[providerId] = true;
+  renderCreditAccounts();
+  if (el.creditsStatus) el.creditsStatus.textContent = "正在后台领取每日额度...";
+  try {
+    const res = await requestWorker("credits.claimDaily", { providerId });
+    if (res?.config) state.creditConfig = res.config;
+    if (res?.cache) state.creditCache = res.cache;
+    if (res?.dailyClaim) state.dailyClaim = res.dailyClaim;
+    if (res?.snapshot) renderSnapshot(res.snapshot);
+    const results = Object.values(res?.results || {}).filter(Boolean);
+    const summaryMsg = results.map((r) => r.message).filter(Boolean).join("；");
+    if (el.creditsStatus) {
+      el.creditsStatus.textContent = summaryMsg || "每日额度操作完成";
+    }
+  } catch (err) {
+    if (el.creditsStatus) {
+      el.creditsStatus.textContent = `领取失败: ${err?.message || "未知错误"}`;
+    }
+  } finally {
+    state.claimBusy[providerId] = false;
     renderCreditAccounts();
   }
 }
@@ -1086,6 +1160,10 @@ el.refreshBtn.addEventListener("click", () => {
   void requestQuota({ forceRefresh: true, preview: false });
 });
 
+el.claimAllBtn?.addEventListener("click", () => {
+  void triggerDailyClaim("all");
+});
+
 el.demoBtn.addEventListener("click", () => {
   if (state.isDemoMode) {
     void requestQuota({ forceRefresh: false, preview: false });
@@ -1119,6 +1197,7 @@ function init() {
     window.orca.plugin.on("credits.updated", (payload) => {
       if (payload?.config) state.creditConfig = payload.config;
       if (payload?.cache) state.creditCache = payload.cache;
+      if (payload?.dailyClaim) state.dailyClaim = payload.dailyClaim;
       renderCreditAccounts();
     });
   }

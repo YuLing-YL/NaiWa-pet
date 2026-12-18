@@ -2,7 +2,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CREDIT_PROVIDER_PRESETS,
+  CREDIT_STATUS_BAR_IDS,
   fetchCreditProviderViaOrcaBrowser,
+  formatCreditStatusBarItem,
   normalizeCreditConfig,
   openCreditLoginPage,
   readCreditCache,
@@ -10,6 +12,12 @@ import {
   writeCreditCache,
   writeCreditConfig,
 } from "./credit-providers.mjs";
+import {
+  claimDailyProviderViaOrcaComputer,
+  DAILY_CLAIM_APPS,
+  readDailyClaimState,
+  writeDailyClaimState,
+} from "./daily-claim.mjs";
 import { createHistoryStore, getDemoHistory } from "./history-store.mjs";
 import {
   isHudRunning,
@@ -66,6 +74,10 @@ export default function activate(orca, testOverrides = {}) {
   const openCreditLoginFn = testOverrides.openCreditLoginPage || openCreditLoginPage;
   const fetchCreditViaBrowserFn =
     testOverrides.fetchCreditProviderViaOrcaBrowser || fetchCreditProviderViaOrcaBrowser;
+  const claimDailyProviderFn =
+    testOverrides.claimDailyProviderViaOrcaComputer || claimDailyProviderViaOrcaComputer;
+  const claimSettleDelayMs =
+    typeof testOverrides.claimSettleDelayMs === "number" ? testOverrides.claimSettleDelayMs : 1500;
 
   // Map<key, { ts: number, workspaceId: string | null }>
   const workingEntries = new Map();
@@ -75,9 +87,12 @@ export default function activate(orca, testOverrides = {}) {
   let currentRingSlots = readRingConfig(paths.ringConfigFile);
   let currentCreditConfig = readCreditConfig(paths.creditsConfigFile);
   let currentCreditCache = readCreditCache(paths.creditsCacheFile);
+  let currentDailyClaim = readDailyClaimState(paths.dailyClaimFile);
   let ringInitPromise = null;
   let creditInitPromise = null;
   let creditRefreshInFlight = false;
+  let creditRefreshPromise = null;
+  let dailyClaimInFlight = false;
   let lastHudStatus = {
     running: false,
     pid: null,
@@ -167,6 +182,28 @@ export default function activate(orca, testOverrides = {}) {
       });
     } catch {
       // Status bar may not be available in headless/test hosts
+    }
+  }
+
+  async function refreshCreditStatusBarItems(busyProviderId = null) {
+    if (disposed || !orca?.host?.call) return;
+    for (const pid of Object.keys(CREDIT_STATUS_BAR_IDS)) {
+      try {
+        const payload = formatCreditStatusBarItem(
+          pid,
+          currentCreditCache[pid],
+          currentCreditConfig[pid],
+          {
+            busy:
+              busyProviderId === pid ||
+              (busyProviderId === "all" && currentCreditConfig[pid]?.enabled !== false),
+            claimEntry: currentDailyClaim[pid] || null,
+          },
+        );
+        await orca.host.call("statusBar.update", payload);
+      } catch {
+        // Status bar item may be unavailable in headless/test hosts
+      }
     }
   }
 
@@ -291,14 +328,21 @@ export default function activate(orca, testOverrides = {}) {
 
     provider.invalidateCache?.();
     const snapshot = await fetchQuotaPayload({ forceRefresh: false, preview: false });
+    await refreshCreditStatusBarItems();
     postPanelEvent("credits.updated", {
       config: currentCreditConfig,
       cache: currentCreditCache,
+      dailyClaim: currentDailyClaim,
     });
-    return { config: currentCreditConfig, cache: currentCreditCache, snapshot };
+    return {
+      config: currentCreditConfig,
+      cache: currentCreditCache,
+      dailyClaim: currentDailyClaim,
+      snapshot,
+    };
   }
 
-  async function refreshCredits(targetProvider = "all") {
+  async function refreshCredits(targetProvider = "all", { forceQuotaRefresh = false } = {}) {
     if (creditInitPromise) {
       await creditInitPromise.catch(() => {});
     }
@@ -306,37 +350,156 @@ export default function activate(orca, testOverrides = {}) {
       return {
         config: currentCreditConfig,
         cache: currentCreditCache,
+        dailyClaim: currentDailyClaim,
         snapshot: lastSnapshot,
       };
     }
     creditRefreshInFlight = true;
+    const runPromise = (async () => {
+      try {
+        const targets =
+          targetProvider && targetProvider !== "all" && CREDIT_PROVIDER_PRESETS[targetProvider]
+            ? [targetProvider]
+            : Object.keys(CREDIT_PROVIDER_PRESETS);
+
+        await refreshCreditStatusBarItems(
+          targets.length === 1 ? targets[0] : targets.length > 1 ? "all" : null,
+        );
+
+        const nextCache = { ...currentCreditCache };
+        for (const pid of targets) {
+          const cfg = currentCreditConfig[pid] || {};
+          if (cfg.enabled === false) continue;
+          const result = await fetchCreditViaBrowserFn(pid, cfg, {
+            env,
+            prevEntry: currentCreditCache[pid] || null,
+          });
+          nextCache[pid] = result;
+        }
+
+        currentCreditCache = writeCreditCache(paths.creditsCacheFile, nextCache);
+        provider.invalidateCache?.();
+        const snapshot = await fetchQuotaPayload({
+          forceRefresh: Boolean(forceQuotaRefresh),
+          preview: false,
+        });
+        await refreshCreditStatusBarItems();
+        postPanelEvent("credits.updated", {
+          config: currentCreditConfig,
+          cache: currentCreditCache,
+          dailyClaim: currentDailyClaim,
+        });
+        return {
+          config: currentCreditConfig,
+          cache: currentCreditCache,
+          dailyClaim: currentDailyClaim,
+          snapshot,
+        };
+      } finally {
+        creditRefreshInFlight = false;
+        creditRefreshPromise = null;
+        await refreshCreditStatusBarItems().catch(() => {});
+      }
+    })();
+    creditRefreshPromise = runPromise;
+    return runPromise;
+  }
+
+  async function claimDailyCredits(targetProvider = "all") {
+    if (creditInitPromise) {
+      await creditInitPromise.catch(() => {});
+    }
+    if (dailyClaimInFlight) {
+      return {
+        config: currentCreditConfig,
+        cache: currentCreditCache,
+        dailyClaim: currentDailyClaim,
+        results: {},
+        snapshot: lastSnapshot,
+      };
+    }
+    dailyClaimInFlight = true;
     try {
       const targets =
         targetProvider && targetProvider !== "all" && CREDIT_PROVIDER_PRESETS[targetProvider]
           ? [targetProvider]
           : Object.keys(CREDIT_PROVIDER_PRESETS);
 
-      const nextCache = { ...currentCreditCache };
+      const beforeRemaining = {};
       for (const pid of targets) {
-        const cfg = currentCreditConfig[pid] || {};
-        if (cfg.enabled === false) continue;
-        const result = await fetchCreditViaBrowserFn(pid, cfg, {
-          env,
-          prevEntry: currentCreditCache[pid] || null,
-        });
-        nextCache[pid] = result;
+        const prev = currentCreditCache[pid];
+        beforeRemaining[pid] =
+          prev && prev.status === "ok" && typeof prev.remaining === "number"
+            ? prev.remaining
+            : null;
       }
 
-      currentCreditCache = writeCreditCache(paths.creditsCacheFile, nextCache);
-      provider.invalidateCache?.();
-      const snapshot = await fetchQuotaPayload({ forceRefresh: false, preview: false });
+      const rawResults = {};
+      for (const pid of targets) {
+        rawResults[pid] = await claimDailyProviderFn(pid, { env, platform });
+      }
+
+      const anyClaimed = Object.values(rawResults).some((r) => r?.status === "claimed");
+      if (anyClaimed && claimSettleDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, claimSettleDelayMs));
+      }
+
+      // Wait for any in-flight refresh to finish rather than skipping post-claim verification
+      if (creditRefreshPromise) {
+        await creditRefreshPromise.catch(() => {});
+      }
+
+      // Force a fresh credits + quota snapshot refresh immediately after claiming
+      await refreshCredits(targetProvider, { forceQuotaRefresh: anyClaimed });
+
+      const nextDailyClaim = { ...currentDailyClaim };
+      for (const pid of targets) {
+        const claimRes = { ...rawResults[pid] };
+        const before = beforeRemaining[pid];
+        const afterEntry = currentCreditCache[pid];
+        const after =
+          afterEntry && afterEntry.status === "ok" && typeof afterEntry.remaining === "number"
+            ? afterEntry.remaining
+            : null;
+        const appName = DAILY_CLAIM_APPS[pid]?.name || CREDIT_PROVIDER_PRESETS[pid]?.name || pid;
+
+        if (claimRes.status === "claimed" && before !== null && after !== null) {
+          const delta = Math.round((after - before) * 100) / 100;
+          if (delta > 0) {
+            claimRes.deltaCredits = delta;
+            claimRes.message = `${appName} 每日额度领取成功（+${delta} 积分），已自动刷新积分（当前 ${after}）`;
+          } else {
+            claimRes.deltaCredits = delta;
+            claimRes.message = `${appName} 已触发领取并自动刷新积分（当前 ${after}）`;
+          }
+        } else if (claimRes.status === "claimed" && after !== null) {
+          claimRes.message = `${appName} 已触发领取并自动刷新积分（当前 ${after} 积分）`;
+        } else if (claimRes.status === "already_claimed" && after !== null) {
+          const baseMsg = String(claimRes.message || `${appName} 今日每日额度已领取。`).replace(/[。.]$/, "");
+          claimRes.message = `${baseMsg}（已自动刷新，当前 ${after} 积分）`;
+        }
+
+        nextDailyClaim[pid] = claimRes;
+        rawResults[pid] = claimRes;
+      }
+
+      currentDailyClaim = writeDailyClaimState(paths.dailyClaimFile, nextDailyClaim);
+      await refreshCreditStatusBarItems();
       postPanelEvent("credits.updated", {
         config: currentCreditConfig,
         cache: currentCreditCache,
+        dailyClaim: currentDailyClaim,
       });
-      return { config: currentCreditConfig, cache: currentCreditCache, snapshot };
+
+      return {
+        config: currentCreditConfig,
+        cache: currentCreditCache,
+        dailyClaim: currentDailyClaim,
+        results: rawResults,
+        snapshot: lastSnapshot,
+      };
     } finally {
-      creditRefreshInFlight = false;
+      dailyClaimInFlight = false;
     }
   }
 
@@ -490,6 +653,45 @@ export default function activate(orca, testOverrides = {}) {
           : `打开登录页失败: ${res.error}`;
       }),
     );
+    disposables.push(
+      orca.commands.register("refreshCodeBuddyCredits", async () => {
+        const res = await refreshCredits("codebuddy");
+        const entry = res?.cache?.codebuddy;
+        if (entry?.status === "ok" && typeof entry.remaining === "number") {
+          return `CodeBuddy 剩余积分：${entry.remaining}${entry.total ? ` / ${entry.total}` : ""} 积分`;
+        }
+        return entry?.message || "CodeBuddy 积分刷新完成";
+      }),
+    );
+    disposables.push(
+      orca.commands.register("refreshDoubaoCredits", async () => {
+        const res = await refreshCredits("doubao");
+        const entry = res?.cache?.doubao;
+        if (entry?.status === "ok" && typeof entry.remaining === "number") {
+          return `豆包剩余积分：${entry.remaining}${entry.total ? ` / ${entry.total}` : ""} 积分`;
+        }
+        return entry?.message || "豆包积分刷新完成";
+      }),
+    );
+    disposables.push(
+      orca.commands.register("claimDailyAll", async () => {
+        const res = await claimDailyCredits("all");
+        const msgs = Object.values(res?.results || {}).map((r) => r?.message).filter(Boolean);
+        return msgs.join("；") || "每日额度领取完成";
+      }),
+    );
+    disposables.push(
+      orca.commands.register("claimWorkBuddyDaily", async () => {
+        const res = await claimDailyCredits("codebuddy");
+        return res?.results?.codebuddy?.message || "WorkBuddy 每日额度领取完成";
+      }),
+    );
+    disposables.push(
+      orca.commands.register("claimDoubaoDaily", async () => {
+        const res = await claimDailyCredits("doubao");
+        return res?.results?.doubao?.message || "豆包每日额度领取完成";
+      }),
+    );
   }
 
   // Register panel RPC handlers synchronously
@@ -523,6 +725,7 @@ export default function activate(orca, testOverrides = {}) {
         return {
           config: currentCreditConfig,
           cache: currentCreditCache,
+          dailyClaim: currentDailyClaim,
           presets: CREDIT_PROVIDER_PRESETS,
         };
       }),
@@ -545,6 +748,11 @@ export default function activate(orca, testOverrides = {}) {
     disposables.push(
       orca.panels.handle("credits.refresh", async (input) => {
         return refreshCredits(input?.providerId || "all");
+      }),
+    );
+    disposables.push(
+      orca.panels.handle("credits.claimDaily", async (input) => {
+        return claimDailyCredits(input?.providerId || "all");
       }),
     );
     disposables.push(
@@ -686,6 +894,10 @@ export default function activate(orca, testOverrides = {}) {
 
   async function initAsync() {
     await seedWorkingAgents();
+    if (creditInitPromise) {
+      await creditInitPromise.catch(() => {});
+    }
+    await refreshCreditStatusBarItems();
 
     let autoLaunch = true;
     try {

@@ -58,6 +58,26 @@
       {
         "id": "loginDoubao",
         "title": "NaiWa Pet: Login Doubao (Browser)"
+      },
+      {
+        "id": "refreshCodeBuddyCredits",
+        "title": "NaiWa Pet: Refresh CodeBuddy Credits"
+      },
+      {
+        "id": "refreshDoubaoCredits",
+        "title": "NaiWa Pet: Refresh Doubao Credits"
+      },
+      {
+        "id": "claimDailyAll",
+        "title": "NaiWa Pet: Claim Daily Credits (WorkBuddy + Doubao)"
+      },
+      {
+        "id": "claimWorkBuddyDaily",
+        "title": "NaiWa Pet: Claim WorkBuddy Daily Credits"
+      },
+      {
+        "id": "claimDoubaoDaily",
+        "title": "NaiWa Pet: Claim Doubao Daily Credits"
       }
     ],
     "statusBarItems": [
@@ -69,6 +89,24 @@
         "tooltip": "点击切换 NaiWa Pet 悬浮桌宠",
         "alignment": "right",
         "command": "toggleHud"
+      },
+      {
+        "id": "codebuddy-credits",
+        "text": "CodeBuddy —",
+        "icon": "zap",
+        "tone": "neutral",
+        "tooltip": "CodeBuddy 剩余积分（点击立即刷新）",
+        "alignment": "left",
+        "command": "refreshCodeBuddyCredits"
+      },
+      {
+        "id": "doubao-credits",
+        "text": "豆包 —",
+        "icon": "star",
+        "tone": "neutral",
+        "tooltip": "豆包剩余积分（点击立即刷新）",
+        "alignment": "left",
+        "command": "refreshDoubaoCredits"
       }
     ],
     "events": [

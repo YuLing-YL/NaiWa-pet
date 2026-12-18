@@ -115,8 +115,15 @@ const SLOT_LABEL_TABLE = {
   "zcode:weekly": "ZCode 周",
   "muse:session": "Muse 5h",
   "muse:weekly": "Muse 周",
-  "codebuddy:credits": "CodeBuddy",
-  "doubao:credits": "豆包",
+  "codebuddy:credits": "buddy",
+  "doubao:credits": "豆",
+};
+
+const CREDIT_HUD_SHORT_LABELS = {
+  codebuddy: "buddy",
+  "codebuddy:credits": "buddy",
+  doubao: "豆",
+  "doubao:credits": "豆",
 };
 
 export function normalizeLowThreshold(val) {
@@ -427,19 +434,12 @@ export function formatGaugeTooltip(
   if (!slot || slot.hidden) return "";
   const parts = [];
   if (slot.item?.kind === "credits" && typeof slot.item.creditsRemaining === "number") {
+    const compactLabel =
+      CREDIT_HUD_SHORT_LABELS[slot.item.provider] ||
+      CREDIT_HUD_SHORT_LABELS[slot.item.id] ||
+      slot.label;
     const remTxt = formatCreditNumber(slot.item.creditsRemaining);
-    const totalTxt =
-      typeof slot.item.creditsTotal === "number" && slot.item.creditsTotal > 0
-        ? ` / ${formatCreditNumber(slot.item.creditsTotal)}`
-        : "";
-    const unit = slot.item.creditsUnit || "积分";
-    const pctSuffix =
-      typeof slot.item.remainingPercent === "number" ? ` (${slot.item.remainingPercent}%)` : "";
-    let line = `${slot.label} · 剩余 ${remTxt}${totalTxt} ${unit}${pctSuffix}`;
-    if (typeof slot.item.creditsExpiringSoon === "number" && slot.item.creditsExpiringSoon > 0) {
-      line += ` · 近期到期 ${formatCreditNumber(slot.item.creditsExpiringSoon)}`;
-    }
-    parts.push(line);
+    parts.push(`${compactLabel} ${remTxt}`);
   } else if (slot.item && typeof slot.item.remainingPercent === "number") {
     const resetTxt = formatCompactReset(slot.item.resetAt, slot.item.remainingPercent, nowMs);
     parts.push(`${slot.label} · ${slot.item.remainingPercent}% · ${resetTxt}`);

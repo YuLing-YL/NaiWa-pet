@@ -8,8 +8,19 @@ import { fileURLToPath } from "node:url";
 import {
   creditEntryToQuotaBucket,
   extractCreditsFromPageData,
+  extractDoubaoCreditsFromApiPayload,
+  fetchCreditProviderViaOrcaBrowser,
+  formatCreditStatusBarItem,
   resolveCreditProviderUrl,
 } from "../src/credit-providers.mjs";
+import {
+  claimDailyProviderViaOrcaComputer,
+  getLocalDateKey,
+  isClaimedToday,
+  parseElementIndexFromTree,
+  readDailyClaimState,
+  writeDailyClaimState,
+} from "../src/daily-claim.mjs";
 import {
   analyzeQuotaHistory,
   createHistoryStore,
@@ -65,6 +76,22 @@ test("NaiWa Pet Orca plugin manifest, built artifacts, panel, and HUD assets con
   assert.equal(manifest.contributes.panels[0].ui, "html");
   assert.equal(manifest.contributes.statusBarItems[0].id, "pet-toggle");
   assert.equal(manifest.contributes.statusBarItems[0].command, "toggleHud");
+
+  const leftItems = manifest.contributes.statusBarItems.filter((i) => i.alignment === "left");
+  assert.deepEqual(
+    leftItems.map((i) => i.id),
+    ["codebuddy-credits", "doubao-credits"],
+  );
+  const cmdIds = manifest.contributes.commands.map((c) => c.id);
+  for (const cid of [
+    "refreshCodeBuddyCredits",
+    "refreshDoubaoCredits",
+    "claimDailyAll",
+    "claimWorkBuddyDaily",
+    "claimDoubaoDaily",
+  ]) {
+    assert.ok(cmdIds.includes(cid), `Missing command ${cid}`);
+  }
 
   const settingKeys = manifest.contributes.settings.map((s) => s.key);
   for (const k of [
@@ -607,10 +634,15 @@ test("orca-worker registers commands, syncs agent.status.changed to activity.jso
     });
 
     assert.deepEqual([...commands.keys()].sort(), [
+      "claimDailyAll",
+      "claimDoubaoDaily",
+      "claimWorkBuddyDaily",
       "closeHud",
       "loginCodeBuddy",
       "loginDoubao",
       "openHud",
+      "refreshCodeBuddyCredits",
+      "refreshDoubaoCredits",
       "refreshQuota",
       "toggleHud",
     ]);
@@ -871,8 +903,8 @@ test("credit-providers parses CN/EN credits, login walls, baselines, and absolut
   assert.deepEqual(evalState.alertFlags, [true, false, false, false]);
   assert.equal(evalState.isQuotaWeak, true);
   const tip = formatGaugeTooltip(slots[0]);
-  assert.match(tip, /CodeBuddy · 剩余 1,280 \/ 2,000 积分 \(64%\)/);
-  assert.match(tip, /近期到期 300/);
+  assert.equal(tip, "buddy 1,280");
+  assert.equal(formatGaugeTooltip(slots[1]), "豆 850");
 });
 
 test("orca-worker manages credit config, browser refresh RPC, and merges into quota snapshot", async () => {
@@ -922,6 +954,7 @@ test("orca-worker manages credit config, browser refresh RPC, and merges into qu
         creditsConfigFile,
         creditsCacheFile,
       },
+      claimSettleDelayMs: 0,
       isHudRunning: async () => ({ running: false, pid: null }),
       openCreditLoginPage: async (pid) => ({
         ok: true,
@@ -962,6 +995,554 @@ test("orca-worker manages credit config, browser refresh RPC, and merges into qu
 
     const getCredits = await panelHandlers.get("credits.get")({});
     assert.equal(getCredits.cache.doubao.remaining, 420);
+  } finally {
+    await deactivateWorker();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("doubao direct quota_balance API parser and zero-reload browser fetch work with DOM fallback", async () => {
+  const cnUrl = resolveCreditProviderUrl("doubao", { region: "cn" });
+  assert.equal(cnUrl.url, "https://www.doubao.com/member/quota-management");
+
+  const nowMs = 1_797_610_723_581;
+  const sampleApiPayload = {
+    code: 0,
+    data: {
+      total_remaining_amount: "14,384",
+      summaries: [
+        { category: 1, remaining_amount: "7,200", title: "套餐" },
+        { category: 3, remaining_amount: "7,184", title: "赠送" },
+      ],
+      groups: [
+        {
+          category: 1,
+          title: "套餐",
+          items: [
+            {
+              display_name: "小豆体验套餐",
+              end_time: nowMs + 15 * 24 * 60 * 60 * 1000,
+              total_amount: "7,200",
+              used_amount: "0",
+            },
+          ],
+        },
+        {
+          category: 3,
+          title: "赠送",
+          items: [
+            {
+              display_name: "活动赠送额度",
+              end_time: nowMs + 2 * 24 * 60 * 60 * 1000,
+              total_amount: "2,400",
+              used_amount: "16",
+            },
+            {
+              display_name: "活动赠送额度",
+              end_time: nowMs + 10 * 24 * 60 * 60 * 1000,
+              total_amount: "2,400",
+              used_amount: "0",
+            },
+            {
+              display_name: "活动赠送额度",
+              end_time: nowMs + 20 * 24 * 60 * 60 * 1000,
+              total_amount: "2,400",
+              used_amount: "0",
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const apiParsed = extractDoubaoCreditsFromApiPayload(sampleApiPayload, {
+    url: "https://www.doubao.com/chat/",
+    title: "豆包",
+    nowMs,
+  });
+  assert.equal(apiParsed.status, "ok");
+  assert.equal(apiParsed.provider, "doubao");
+  assert.equal(apiParsed.remaining, 14384);
+  assert.equal(apiParsed.total, 14400);
+  assert.equal(apiParsed.expiringSoon, 2384);
+  assert.match(apiParsed.rawExcerpt, /14,384 \/ 14,400/);
+  assert.match(apiParsed.rawExcerpt, /套餐 7,200 · 赠送 7,184/);
+
+  assert.equal(extractDoubaoCreditsFromApiPayload({ code: 710010202, data: null }), null);
+
+  // DOM fallback on /member/quota-management
+  const domParsed = extractCreditsFromPageData("doubao", {
+    url: "https://www.doubao.com/member/quota-management",
+    title: "订阅与额度管理 - 豆包",
+    bodyText: "订阅与额度管理\n可用额度\n14,384\n套餐 7,200\n赠送 7,184",
+  });
+  assert.equal(domParsed.status, "ok");
+  assert.equal(domParsed.remaining, 14384);
+
+  // Existing Doubao chat tab: skip reload, evaluate same-origin API fetch, and keep tab open
+  const calls = [];
+  const resFromOpenTab = await fetchCreditProviderViaOrcaBrowser(
+    "doubao",
+    { region: "cn" },
+    {
+      findOrcaBinaryFn: () => "/usr/local/bin/orca",
+      nowFn: () => nowMs,
+      execFileFn: async (_bin, args) => {
+        calls.push(args[0]);
+        if (args[0] === "tab" && args[1] === "list") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                tabs: [
+                  {
+                    browserPageId: "page-chat-1",
+                    url: "https://www.doubao.com/chat/",
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        if (args[0] === "eval") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                value: JSON.stringify({
+                  url: "https://www.doubao.com/chat/",
+                  title: "豆包",
+                  bodyText: "豆包\n新对话",
+                  apiPayload: sampleApiPayload,
+                }),
+              },
+            }),
+          };
+        }
+        throw new Error(`Unexpected command: ${args.join(" ")}`);
+      },
+    },
+  );
+  assert.deepEqual(calls, ["tab", "eval"]);
+  assert.equal(resFromOpenTab.status, "ok");
+  assert.equal(resFromOpenTab.remaining, 14384);
+  assert.equal(resFromOpenTab.total, 14400);
+  assert.equal(resFromOpenTab.highWaterMark, 14400);
+
+  // Fallback to DOM parser (e.g. login wall) when apiPayload is null
+  const fallbackLogin = await fetchCreditProviderViaOrcaBrowser(
+    "doubao",
+    { region: "cn" },
+    {
+      findOrcaBinaryFn: () => "/usr/local/bin/orca",
+      nowFn: () => nowMs,
+      execFileFn: async (_bin, args) => {
+        if (args[0] === "tab" && args[1] === "list") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                tabs: [{ browserPageId: "page-chat-1", url: "https://www.doubao.com/chat/" }],
+              },
+            }),
+          };
+        }
+        if (args[0] === "eval") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                value: JSON.stringify({
+                  url: "https://www.doubao.com/login",
+                  title: "登录豆包",
+                  bodyText: "请使用手机扫码登录",
+                  apiPayload: null,
+                }),
+              },
+            }),
+          };
+        }
+        return { stdout: JSON.stringify({ ok: true, result: {} }) };
+      },
+    },
+  );
+  assert.equal(fallbackLogin.status, "login_required");
+});
+
+test("formatCreditStatusBarItem formats left status bar badges, warnings, hidden state, and claim status", () => {
+  const nowMs = new Date(2026, 11, 18, 9, 30, 0).getTime();
+  const todayKey = getLocalDateKey(nowMs);
+
+  const okCb = formatCreditStatusBarItem(
+    "codebuddy",
+    { status: "ok", remaining: 1757.79, total: 3434 },
+    { enabled: true, region: "cn", maxBaseline: 0, lowAlertThreshold: 0 },
+    {
+      nowMs,
+      claimEntry: {
+        provider: "codebuddy",
+        date: todayKey,
+        status: "claimed",
+        claimedAt: new Date(2026, 11, 18, 9, 5, 0).toISOString(),
+      },
+    },
+  );
+  assert.equal(okCb.id, "codebuddy-credits");
+  assert.equal(okCb.visible, true);
+  assert.equal(okCb.text, "CodeBuddy 1,758");
+  assert.equal(okCb.tone, "neutral");
+  assert.match(okCb.tooltip, /CodeBuddy · 剩余 1757\.79 \/ 3,434 积分/);
+  assert.match(okCb.tooltip, /今日每日额度：已领取 \(09:05\)/);
+
+  const dangerDb = formatCreditStatusBarItem(
+    "doubao",
+    {
+      status: "ok",
+      remaining: 180,
+      total: 14400,
+      expiringSoon: 100,
+      rawExcerpt: "可用额度 180 / 14,400（套餐 100 · 赠送 80）",
+    },
+    { enabled: true, region: "cn", maxBaseline: 0, lowAlertThreshold: 200 },
+    { nowMs, claimEntry: null },
+  );
+  assert.equal(dangerDb.id, "doubao-credits");
+  assert.equal(dangerDb.text, "豆包 180");
+  assert.equal(dangerDb.tone, "danger");
+  assert.match(dangerDb.tooltip, /可用额度 180 \/ 14,400（套餐 100 · 赠送 80）/);
+  assert.match(dangerDb.tooltip, /近期到期：100 积分/);
+  assert.match(dangerDb.tooltip, /今日每日额度：未领取/);
+
+  const hiddenItem = formatCreditStatusBarItem(
+    "codebuddy",
+    { status: "ok", remaining: 1000 },
+    { enabled: false },
+  );
+  assert.deepEqual(hiddenItem, { id: "codebuddy-credits", visible: false });
+
+  const busyItem = formatCreditStatusBarItem(
+    "doubao",
+    { status: "ok", remaining: 14384 },
+    { enabled: true },
+    { busy: true },
+  );
+  assert.equal(busyItem.text, "豆包 刷新中...");
+  assert.equal(busyItem.tone, "accent");
+
+  const loginItem = formatCreditStatusBarItem(
+    "doubao",
+    { status: "login_required" },
+    { enabled: true },
+    { nowMs },
+  );
+  assert.equal(loginItem.text, "豆包 未登录");
+  assert.equal(loginItem.tone, "warning");
+});
+
+test("daily-claim persists today state and automates WorkBuddy and Doubao in background via orca computer", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nw-daily-claim-"));
+  const claimFile = path.join(tempDir, "daily-claim.json");
+  const nowMs = new Date(2026, 11, 18, 10, 0, 0).getTime();
+  const today = getLocalDateKey(nowMs);
+
+  try {
+    writeDailyClaimState(claimFile, {
+      codebuddy: { provider: "codebuddy", date: today, status: "claimed", deltaCredits: 50 },
+      doubao: { provider: "doubao", date: "2026-12-17", status: "claimed" },
+    });
+    const loaded = readDailyClaimState(claimFile);
+    assert.equal(isClaimedToday(loaded.codebuddy, nowMs), true);
+    assert.equal(isClaimedToday(loaded.doubao, nowMs), false);
+
+    // Non-macOS fallback
+    const winRes = await claimDailyProviderViaOrcaComputer("codebuddy", {
+      platform: "win32",
+      nowFn: () => nowMs,
+    });
+    assert.equal(winRes.status, "unsupported_platform");
+
+    // WorkBuddy background click flow: avatar coordinates -> Buddy加油站 -> 立即领取 & 今日已领取
+    const wbClicks = [];
+    let wbPhase = "initial";
+    const wbRes = await claimDailyProviderViaOrcaComputer("codebuddy", {
+      platform: "darwin",
+      findOrcaBinaryFn: () => "/usr/local/bin/orca",
+      sleepFn: async () => {},
+      nowFn: () => nowMs,
+      execFileFn: async (_bin, args) => {
+        if (args[1] === "list-apps") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { apps: [{ bundleId: "com.tencent.workbuddy.mac", isRunning: true }] },
+            }),
+          };
+        }
+        if (args[1] === "get-app-state") {
+          const treeText =
+            wbPhase === "gas_open"
+              ? "0 standard window WorkBuddy\n\t342 container, Text: Buddy加油站 每日可领 100 积分\n\t345 button Buddy加油站\n\t349 button 立即领取"
+              : "0 standard window WorkBuddy\n\t87 button 成长计划\n\t88 button 立即前往";
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                snapshot: {
+                  elementCount: 185,
+                  window: { width: 800, height: 865 },
+                  treeText,
+                },
+              },
+            }),
+          };
+        }
+        if (args[1] === "click") {
+          wbClicks.push(args);
+          if (args.includes("--x")) {
+            return {
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  snapshot: {
+                    elementCount: 202,
+                    window: { width: 800, height: 865 },
+                    treeText:
+                      "0 standard window WorkBuddy\n\t321 button Buddy加油站 去邀约 最高得 650 积分/人",
+                  },
+                },
+              }),
+            };
+          }
+          if (args.includes("321")) {
+            wbPhase = "gas_open";
+          }
+          return { stdout: JSON.stringify({ ok: true, result: {} }) };
+        }
+        return { stdout: JSON.stringify({ ok: true, result: {} }) };
+      },
+    });
+    assert.equal(wbRes.status, "claimed");
+    assert.ok(wbClicks.some((c) => c.includes("--x") && c.includes("72") && c.includes("837")));
+    assert.ok(wbClicks.some((c) => c.includes("--element-index") && c.includes("321")));
+    assert.ok(wbClicks.some((c) => c.includes("--element-index") && c.includes("349")));
+
+    const wbAlready = await claimDailyProviderViaOrcaComputer("codebuddy", {
+      platform: "darwin",
+      findOrcaBinaryFn: () => "/usr/local/bin/orca",
+      sleepFn: async () => {},
+      nowFn: () => nowMs,
+      execFileFn: async (_bin, args) => {
+        if (args[1] === "list-apps") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { apps: [{ bundleId: "com.tencent.workbuddy.mac", isRunning: true }] },
+            }),
+          };
+        }
+        if (args[1] === "get-app-state") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                snapshot: {
+                  elementCount: 186,
+                  window: { width: 800, height: 865 },
+                  treeText:
+                    "0 standard window WorkBuddy\n\t342 container, Text: Buddy加油站 每日可领 100 积分\n\t345 button Buddy加油站\n\t349 button 今日已领取",
+                },
+              },
+            }),
+          };
+        }
+        return { stdout: JSON.stringify({ ok: true, result: {} }) };
+      },
+    });
+    assert.equal(wbAlready.status, "already_claimed");
+
+    // Doubao already claimed vs unavailable page
+    assert.equal(
+      parseElementIndexFromTree("10 button 立即领取\n11 button (disabled) 立即领取", /^\s*(\d+)\s+button\s+.*立即领取/m),
+      10,
+    );
+    const dbAlready = await claimDailyProviderViaOrcaComputer("doubao", {
+      platform: "darwin",
+      findOrcaBinaryFn: () => "/usr/local/bin/orca",
+      sleepFn: async () => {},
+      nowFn: () => nowMs,
+      execFileFn: async (_bin, args) => {
+        if (args[1] === "list-apps") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { apps: [{ bundleId: "com.bot.pc.doubao", isRunning: true }] },
+            }),
+          };
+        }
+        if (args[1] === "get-app-state") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                snapshot: {
+                  treeText: "0 standard window 豆包\n\t11 sortable (selected) 免费用豆包工作\n\t65 button 今日已领取",
+                },
+              },
+            }),
+          };
+        }
+        return { stdout: JSON.stringify({ ok: true, result: {} }) };
+      },
+    });
+    assert.equal(dbAlready.status, "already_claimed");
+
+    const dbUnavailable = await claimDailyProviderViaOrcaComputer("doubao", {
+      platform: "darwin",
+      findOrcaBinaryFn: () => "/usr/local/bin/orca",
+      sleepFn: async () => {},
+      nowFn: () => nowMs,
+      execFileFn: async (_bin, args) => {
+        if (args[1] === "list-apps") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { apps: [{ bundleId: "com.bot.pc.doubao", isRunning: true }] },
+            }),
+          };
+        }
+        if (args[1] === "get-app-state") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                snapshot: {
+                  treeText: "0 standard window 豆包\n\t65 text 该页面暂时不可用\n\t67 button 刷新页面",
+                },
+              },
+            }),
+          };
+        }
+        return { stdout: JSON.stringify({ ok: true, result: {} }) };
+      },
+    });
+    assert.equal(dbUnavailable.status, "opened_for_manual");
+    assert.match(dbUnavailable.message, /暂时不可用/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("orca-worker updates bottom-left credit status bars and handles credits.claimDaily with delta calculation", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nw-sb-claim-"));
+  const creditsConfigFile = path.join(tempDir, "credits-config.json");
+  const creditsCacheFile = path.join(tempDir, "credits-cache.json");
+  const dailyClaimFile = path.join(tempDir, "daily-claim.json");
+  const panelHandlers = new Map();
+  const commands = new Map();
+  const statusBarCalls = [];
+  let cbRemaining = 1758;
+  let dbRemaining = 14384;
+
+  const mockOrca = {
+    log: () => {},
+    commands: {
+      register(id, fn) {
+        commands.set(id, fn);
+        return { dispose() {} };
+      },
+    },
+    panels: {
+      handle(name, fn) {
+        panelHandlers.set(name, fn);
+        return { dispose() {} };
+      },
+      post() {},
+    },
+    events: { on: () => ({ dispose() {} }) },
+    settings: {
+      async get() {
+        return undefined;
+      },
+      async set() {},
+    },
+    host: {
+      has: () => false,
+      call: async (method, params) => {
+        if (method === "statusBar.update") {
+          statusBarCalls.push(params);
+        }
+        return { ok: true };
+      },
+    },
+  };
+
+  try {
+    activateWorker(mockOrca, {
+      env: {
+        PLUGIN_DATA: tempDir,
+        QUOTA_CREDITS_CONFIG_FILE: creditsConfigFile,
+        QUOTA_CREDITS_CACHE_FILE: creditsCacheFile,
+        QUOTA_DAILY_CLAIM_FILE: dailyClaimFile,
+        NAIWA_NO_AUTO_START: "1",
+      },
+      providerOptions: {
+        findOrcaBinaryFn: () => null,
+        findBinaryFn: () => null,
+        includeCachedCredits: true,
+        creditsConfigFile,
+        creditsCacheFile,
+      },
+      claimSettleDelayMs: 0,
+      isHudRunning: async () => ({ running: false, pid: null }),
+      fetchCreditProviderViaOrcaBrowser: async (pid) => ({
+        status: "ok",
+        provider: pid,
+        remaining: pid === "codebuddy" ? cbRemaining : dbRemaining,
+        total: pid === "codebuddy" ? 3434 : 14400,
+        expiringSoon: null,
+        highWaterMark: pid === "codebuddy" ? 3434 : 14400,
+        checkedAt: "2026-12-18T08:00:00.000Z",
+        url: `https://example.com/${pid}`,
+      }),
+      claimDailyProviderViaOrcaComputer: async (pid) => {
+        if (pid === "codebuddy") cbRemaining += 100;
+        if (pid === "doubao") dbRemaining += 2400;
+        return {
+          provider: pid,
+          date: getLocalDateKey(),
+          status: "claimed",
+          claimedAt: new Date().toISOString(),
+          deltaCredits: null,
+          message: "triggered",
+        };
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    await commands.get("refreshCodeBuddyCredits")();
+    await panelHandlers.get("credits.refresh")({ providerId: "doubao" });
+
+    assert.ok(
+      statusBarCalls.some((c) => c.id === "codebuddy-credits" && c.text === "CodeBuddy 1,758"),
+    );
+    assert.ok(
+      statusBarCalls.some((c) => c.id === "doubao-credits" && c.text === "豆包 14,384"),
+    );
+
+    const claimMsg = await commands.get("claimDailyAll")();
+    assert.match(claimMsg, /\+100 积分/);
+    assert.match(claimMsg, /\+2400 积分/);
+    assert.match(claimMsg, /已自动刷新积分/);
+    assert.ok(
+      statusBarCalls.some((c) => c.id === "codebuddy-credits" && c.text === "CodeBuddy 1,858"),
+    );
+    assert.ok(
+      statusBarCalls.some((c) => c.id === "doubao-credits" && c.text === "豆包 16,784"),
+    );
+
+    const diskClaim = readDailyClaimState(dailyClaimFile);
+    assert.equal(diskClaim.codebuddy.deltaCredits, 100);
+    assert.equal(diskClaim.doubao.deltaCredits, 2400);
   } finally {
     await deactivateWorker();
     fs.rmSync(tempDir, { recursive: true, force: true });

@@ -50,7 +50,7 @@ export const CREDIT_PROVIDER_PRESETS = {
       cn: {
         label: "国内版 (doubao.com)",
         shortLabel: "国内版",
-        url: "https://www.doubao.com/chat/",
+        url: "https://www.doubao.com/member/quota-management",
         matchHosts: ["doubao.com"],
       },
       global: {
@@ -148,7 +148,7 @@ export function findOrcaBinary(env = process.env, platform = process.platform) {
   return null;
 }
 
-function writeAtomicSync(targetPath, content) {
+export function writeAtomicSync(targetPath, content) {
   fsSync.mkdirSync(path.dirname(targetPath), { recursive: true });
   const tmp = `${targetPath}.${process.pid}.tmp`;
   fsSync.writeFileSync(tmp, content, { mode: 0o600 });
@@ -288,6 +288,104 @@ function parseCreditNumber(raw) {
   return Math.round(num * 100) / 100;
 }
 
+const DOUBAO_QUOTA_BALANCE_API =
+  "/alice/commerce/sale/subscription/quota_balance/detail/?version_code=20800&language=zh&device_platform=web&doubao_device_platform=web&aid=497858&real_aid=497858&region=CN&sys_region=CN&samantha_web=1&web_platform=browser";
+
+const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Parse Doubao's same-origin `quota_balance/detail` API payload into a normalized credit entry.
+ */
+export function extractDoubaoCreditsFromApiPayload(payload, options = {}) {
+  if (!payload || typeof payload !== "object" || payload.code !== 0) {
+    return null;
+  }
+  const data = payload.data;
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+
+  let remaining = parseCreditNumber(data.total_remaining_amount);
+
+  const summaryParts = [];
+  let summarySum = 0;
+  let hasSummaryNum = false;
+  if (Array.isArray(data.summaries)) {
+    for (const s of data.summaries) {
+      if (!s || typeof s !== "object") continue;
+      const val = parseCreditNumber(s.remaining_amount);
+      if (val !== null) {
+        hasSummaryNum = true;
+        summarySum += val;
+        if (s.title) {
+          summaryParts.push(`${String(s.title).trim()} ${formatNum(val)}`);
+        }
+      }
+    }
+  }
+  if (remaining === null && hasSummaryNum) {
+    remaining = Math.round(summarySum * 100) / 100;
+  }
+
+  const nowMs = typeof options.nowMs === "number" ? options.nowMs : Date.now();
+  let groupTotal = 0;
+  let hasGroupTotal = false;
+  let groupRemaining = 0;
+  let hasGroupRemaining = false;
+  let expSum = 0;
+
+  if (Array.isArray(data.groups)) {
+    for (const group of data.groups) {
+      const items = Array.isArray(group?.items) ? group.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const itemTotal = parseCreditNumber(item.total_amount);
+        const itemUsed = parseCreditNumber(item.used_amount) ?? 0;
+        if (itemTotal !== null) {
+          hasGroupTotal = true;
+          groupTotal += itemTotal;
+          const itemRem = Math.max(0, Math.round((itemTotal - itemUsed) * 100) / 100);
+          hasGroupRemaining = true;
+          groupRemaining += itemRem;
+          const endTime = Number(item.end_time);
+          if (Number.isFinite(endTime) && endTime > nowMs && endTime <= nowMs + EXPIRING_SOON_WINDOW_MS) {
+            expSum += itemRem;
+          }
+        }
+      }
+    }
+  }
+
+  if (remaining === null && hasGroupRemaining) {
+    remaining = Math.round(groupRemaining * 100) / 100;
+  }
+  if (remaining === null) {
+    return null;
+  }
+
+  let total = null;
+  if (hasGroupTotal && groupTotal > 0) {
+    total = Math.round(groupTotal * 100) / 100;
+    if (total < remaining) total = remaining;
+  }
+
+  const expiringSoon = expSum > 0 ? Math.round(expSum * 100) / 100 : null;
+  const totalPart = total !== null ? ` / ${formatNum(total)}` : "";
+  const detailPart = summaryParts.length > 0 ? `（${summaryParts.join(" · ")}）` : "";
+
+  return {
+    status: "ok",
+    provider: "doubao",
+    remaining,
+    total,
+    expiringSoon,
+    url: String(options.url || ""),
+    title: String(options.title || ""),
+    rawExcerpt: `可用额度 ${formatNum(remaining)}${totalPart}${detailPart}`,
+    message: null,
+  };
+}
+
 /**
  * Extract remaining/total/expiring credits from an Orca browser page snapshot `{ url, title, bodyText }`.
  */
@@ -304,7 +402,7 @@ export function extractCreditsFromPageData(providerId, pageData = {}) {
 
   // 1. Pair pattern: "剩余积分 1,280 / 2,000" or "Credits: 1280 / 2000"
   const pairMatch = cleanedText.match(
-    /(?:剩余积分|可用积分|当前积分|积分余额|Remaining\s*Credits?|Available\s*Credits?|Credits?)\s*[:：]?\s*([\d,]+(?:\.\d+)?)\s*\/\s*([\d,]+(?:\.\d+)?)/i,
+    /(?:剩余积分|可用积分|当前积分|积分余额|可用额度|Remaining\s*Credits?|Available\s*Credits?|Credits?)\s*[:：]?\s*([\d,]+(?:\.\d+)?)\s*\/\s*([\d,]+(?:\.\d+)?)/i,
   );
   if (pairMatch) {
     remaining = parseCreditNumber(pairMatch[1]);
@@ -314,8 +412,8 @@ export function extractCreditsFromPageData(providerId, pageData = {}) {
   // 2. Explicit remaining credit patterns (inline or multiline KPI card)
   if (remaining === null) {
     const remPatterns = [
-      /(?:剩余积分|可用积分|当前积分|积分余额|我的积分|剩余额度|Available\s*Credits?|Remaining\s*Credits?|Credit\s*Balance|Credits?\s*Remaining)\s*[:：\n\s]{0,16}([\d,]+(?:\.\d+)?)/i,
-      /([\d,]+(?:\.\d+)?)\s*(?:\n|\s+)(?:剩余积分|可用积分|当前积分|积分余额|Remaining\s*Credits?|Available\s*Credits?)/i,
+      /(?:剩余积分|可用积分|当前积分|积分余额|我的积分|剩余额度|可用额度|Available\s*Credits?|Remaining\s*Credits?|Credit\s*Balance|Credits?\s*Remaining)\s*[:：\n\s]{0,16}([\d,]+(?:\.\d+)?)/i,
+      /([\d,]+(?:\.\d+)?)\s*(?:\n|\s+)(?:剩余积分|可用积分|当前积分|积分余额|可用额度|Remaining\s*Credits?|Available\s*Credits?)/i,
       /(?:积分|Credits?)\s*[:：\s]{0,8}([\d,]+(?:\.\d+)?)/i,
       /([\d,]+(?:\.\d+)?)\s*积分/i,
     ];
@@ -476,7 +574,132 @@ export function creditEntryToQuotaBucket(providerId, entry, providerConfig = {})
   };
 }
 
-function unwrapOrcaResult(rawStdout) {
+export const CREDIT_STATUS_BAR_IDS = {
+  codebuddy: "codebuddy-credits",
+  doubao: "doubao-credits",
+};
+
+/**
+ * Format a local `YYYY-MM-DD` date key from epoch milliseconds.
+ */
+export function getLocalDateKey(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  if (Number.isNaN(d.getTime())) return "";
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Check whether a provider's daily claim state record represents a completed claim for today.
+ */
+export function isClaimedToday(entry, nowMs = Date.now()) {
+  if (!entry || typeof entry !== "object") return false;
+  const today = getLocalDateKey(nowMs);
+  return Boolean(
+    today &&
+      entry.date === today &&
+      (entry.status === "claimed" || entry.status === "already_claimed"),
+  );
+}
+
+/**
+ * Format an Orca bottom-left status bar item update payload for a credit provider.
+ */
+export function formatCreditStatusBarItem(
+  providerId,
+  entry,
+  providerConfig = {},
+  options = {},
+) {
+  const id = CREDIT_STATUS_BAR_IDS[providerId] || `${providerId}-credits`;
+  const preset = CREDIT_PROVIDER_PRESETS[providerId];
+  if (!preset) {
+    return { id, visible: false };
+  }
+  if (providerConfig && providerConfig.enabled === false) {
+    return { id, visible: false };
+  }
+  if (options.busy) {
+    return {
+      id,
+      text: `${preset.shortLabel} 刷新中...`,
+      tone: "accent",
+      tooltip: `正在刷新 ${preset.name} 积分...`,
+      visible: true,
+    };
+  }
+
+  const nowMs = typeof options.nowMs === "number" ? options.nowMs : Date.now();
+  const claimEntry = options.claimEntry || null;
+  let claimLine = "今日每日额度：未领取（可在 NaiWa Pet 面板或命令面板一键领取）";
+  if (isClaimedToday(claimEntry, nowMs)) {
+    let timePart = "";
+    if (claimEntry?.claimedAt) {
+      const dt = new Date(claimEntry.claimedAt);
+      if (!Number.isNaN(dt.getTime())) {
+        timePart = ` (${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")})`;
+      }
+    }
+    claimLine = `今日每日额度：已领取${timePart}`;
+  }
+
+  if (entry?.status === "ok" && typeof entry.remaining === "number") {
+    const bucket = creditEntryToQuotaBucket(providerId, entry, providerConfig);
+    const compactRem = Math.round(entry.remaining).toLocaleString("en-US");
+    const tone =
+      bucket?.status === "critical"
+        ? "danger"
+        : bucket?.status === "warning"
+          ? "warning"
+          : "neutral";
+
+    const lines = [
+      `${preset.name} · 剩余 ${bucket ? bucket.remainingText : `${formatNum(entry.remaining)} ${preset.unit}`}${bucket ? ` (${bucket.remainingPercent}%)` : ""}`,
+    ];
+    if (
+      providerId === "doubao" &&
+      typeof entry.rawExcerpt === "string" &&
+      entry.rawExcerpt.includes("（")
+    ) {
+      lines.push(entry.rawExcerpt);
+    }
+    if (bucket && typeof bucket.creditsExpiringSoon === "number" && bucket.creditsExpiringSoon > 0) {
+      lines.push(`近期到期：${formatNum(bucket.creditsExpiringSoon)} ${preset.unit}`);
+    }
+    lines.push(claimLine);
+    lines.push("点击立即刷新积分");
+
+    return {
+      id,
+      text: `${preset.shortLabel} ${compactRem}`,
+      tone,
+      tooltip: lines.join("\n"),
+      visible: true,
+    };
+  }
+
+  if (entry?.status === "login_required") {
+    return {
+      id,
+      text: `${preset.shortLabel} 未登录`,
+      tone: "warning",
+      tooltip: `${preset.name} 尚未登录，请在 NaiWa Pet 面板点击「登录账号」\n${claimLine}`,
+      visible: true,
+    };
+  }
+
+  return {
+    id,
+    text: `${preset.shortLabel} —`,
+    tone: "neutral",
+    tooltip: `${preset.name} 暂未获取到积分，点击立即刷新\n${claimLine}`,
+    visible: true,
+  };
+}
+
+export function unwrapOrcaResult(rawStdout) {
   const parsed = JSON.parse(String(rawStdout || "").trim());
   if (parsed && parsed.ok === false) {
     const errMsg = parsed.error?.message || "Orca command failed";
@@ -548,6 +771,13 @@ function tabMatchesHosts(tabUrl, matchHosts) {
   }
 }
 
+function buildBrowserEvalExpression(providerId) {
+  if (providerId === "doubao") {
+    return `(async()=>{let apiPayload=null;try{if(/(^|\\.)doubao\\.com$/i.test(location.hostname)){const r=await fetch(${JSON.stringify(DOUBAO_QUOTA_BALANCE_API)},{method:"POST",credentials:"include",headers:{"content-type":"application/json"},body:"{}"});if(r.ok){apiPayload=await r.json();}}}catch{}return JSON.stringify({url:location.href,title:document.title,bodyText:(document.body&&document.body.innerText?document.body.innerText:"").slice(0,12000),apiPayload});})()`;
+  }
+  return "JSON.stringify({url:location.href,title:document.title,bodyText:(document.body&&document.body.innerText?document.body.innerText:'').slice(0,12000)})";
+}
+
 export async function fetchCreditProviderViaOrcaBrowser(
   providerId,
   providerConfig = {},
@@ -603,12 +833,16 @@ export async function fetchCreditProviderViaOrcaBrowser(
 
     if (matched?.browserPageId) {
       pageId = matched.browserPageId;
-      await execFileFn(orcaBin, ["reload", "--page", pageId, "--json"], execOpts).catch(() => {});
-      await execFileFn(
-        orcaBin,
-        ["wait", "--page", pageId, "--load", "load", "--timeout", "10000", "--json"],
-        execOpts,
-      ).catch(() => {});
+      // Avoid reloading live Doubao chat tabs since same-origin fetch works directly without disturbing user popovers
+      const skipReload = providerId === "doubao" && tabMatchesHosts(matched.url, ["doubao.com"]);
+      if (!skipReload) {
+        await execFileFn(orcaBin, ["reload", "--page", pageId, "--json"], execOpts).catch(() => {});
+        await execFileFn(
+          orcaBin,
+          ["wait", "--page", pageId, "--load", "load", "--timeout", "10000", "--json"],
+          execOpts,
+        ).catch(() => {});
+      }
     } else {
       const createOut = await execFileFn(
         orcaBin,
@@ -633,8 +867,7 @@ export async function fetchCreditProviderViaOrcaBrowser(
       ).catch(() => {});
     }
 
-    const evalExpr =
-      "JSON.stringify({url:location.href,title:document.title,bodyText:(document.body&&document.body.innerText?document.body.innerText:'').slice(0,12000)})";
+    const evalExpr = buildBrowserEvalExpression(providerId);
     const evalOut = await execFileFn(
       orcaBin,
       ["eval", "--page", pageId, "--expression", evalExpr, "--json"],
@@ -642,7 +875,15 @@ export async function fetchCreditProviderViaOrcaBrowser(
     );
     const evalRes = unwrapOrcaResult(evalOut.stdout);
     const pageData = extractEvalPayload(evalRes);
-    const parsed = extractCreditsFromPageData(providerId, pageData);
+    const apiParsed =
+      providerId === "doubao" && pageData.apiPayload
+        ? extractDoubaoCreditsFromApiPayload(pageData.apiPayload, {
+            url: pageData.url,
+            title: pageData.title,
+            nowMs: nowFn(),
+          })
+        : null;
+    const parsed = apiParsed || extractCreditsFromPageData(providerId, pageData);
 
     const prevHwm = Number(prevEntry?.highWaterMark) || 0;
     const nextHwm =
